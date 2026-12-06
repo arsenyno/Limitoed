@@ -10,9 +10,9 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.view.View
-import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.pow
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.random.Random
 
@@ -56,16 +56,28 @@ class ClawdSpriteView(context: Context) : View(context) {
     private var isFallingPose = false
     private var fallDirection = "front" // "front", "left", "right"
 
+    // Состояние злости (после частых кликов без высокого прыжка)
+    private var isAngry = false
+    private var angryTimer = 0f
+
     private var jumpState = JumpVisualState.NONE
     private var jumpAnimTime = 0f
     private var landingTimer = 0f
     private var landingDurationSec = 0.075f
 
+    // Параметры текущего прыжка (поддержка короткого тап-прыжка 3px и двойного высокого прыжка 20-30px)
     private var jumpHeightMinPx = 7
     private var jumpHeightMaxPx = 15
     private var currentJumpApexScreenPx = 140f
     private var currentClimbDeltaScreenPx = 0f
     private var jumpVerticalOffsetScreenPx = 0f
+
+    private var isLowTapJump = false
+    private var isHighBoostedJump = false
+    private var jumpStartOffsetScreenPx = 0f
+    private var jumpTakeoffEndSec = 0.14f
+    private var jumpApexSec = 0.43f
+    private var jumpTouchDownSec = 0.67f
 
     private var lookDirectionIntervalSec = 3.0f
 
@@ -100,6 +112,10 @@ class ClawdSpriteView(context: Context) : View(context) {
     private var rawFlyLeft: Bitmap? = null
     private var rawFlyRight: Bitmap? = null
 
+    private var rawAngryFront: Bitmap? = null
+    private var rawAngryLeft: Bitmap? = null
+    private var rawAngryRight: Bitmap? = null
+
     private var jumpFrontFrames: List<Bitmap> = emptyList()
     private var jumpLeftFrames: List<Bitmap> = emptyList()
     private var jumpRightFrames: List<Bitmap> = emptyList()
@@ -109,6 +125,10 @@ class ClawdSpriteView(context: Context) : View(context) {
     private var flyFront: Bitmap? = null
     private var flyLeft: Bitmap? = null
     private var flyRight: Bitmap? = null
+
+    private var angryFront: Bitmap? = null
+    private var angryLeft: Bitmap? = null
+    private var angryRight: Bitmap? = null
 
     private val idleSprites = LinkedHashMap<String, Bitmap>()
     private val blinkSprites = LinkedHashMap<String, Bitmap>()
@@ -128,15 +148,18 @@ class ClawdSpriteView(context: Context) : View(context) {
     private val bitmapPaint = Paint().apply {
         isAntiAlias = false
         isFilterBitmap = false
+        isDither = false
         alpha = 255
     }
     private val heartPaint = Paint().apply {
         isAntiAlias = false
         isFilterBitmap = false
+        isDither = false
         alpha = 255
     }
     private val spriteDstRect = Rect()
     private val hatDstRect = Rect()
+    private val heartSrcRect = Rect()
     private val heartDstRect = Rect()
 
     private val bubbleBgPaint = Paint().apply {
@@ -191,8 +214,28 @@ class ClawdSpriteView(context: Context) : View(context) {
         if (active) {
             isWalking = false
             isFallingPose = false
+            isAngry = false
+            angryTimer = 0f
         }
     }
+
+    fun setAngry(angry: Boolean, durationSec: Float = 3.2f) {
+        isAngry = angry
+        if (angry) {
+            angryTimer = durationSec.coerceAtLeast(1.5f)
+            isWalking = false
+            isPetting = false
+            isFallingPose = false
+            if (currentDirection !in listOf("front", "left", "right")) {
+                currentDirection = "front"
+            }
+        } else {
+            angryTimer = 0f
+        }
+        if (isPreviewMode) invalidate()
+    }
+
+    fun isAngryState(): Boolean = isAngry
 
     fun spawnHeartBurst(count: Int = 1) {
         val baseW = baseSpriteWidth()
@@ -273,12 +316,12 @@ class ClawdSpriteView(context: Context) : View(context) {
         if (rawJumpFrames.isEmpty()) rawJumpFrames = loadAnimationFrames(ctx, "jump")
         if (rawJumpFrames.isEmpty()) rawJumpFrames = loadAnimationFrames(ctx, "anims/jump")
 
-        // Анимация глажения: anims/pet/0-2.png (в assets корень anims/ попадает как "pet")
+        // Анимация глажения: anims/pet/0-2.png
         rawPetFrames = loadAnimationFrames(ctx, "pet")
         if (rawPetFrames.isEmpty()) rawPetFrames = loadAnimationFrames(ctx, "anims/pet")
         if (rawPetFrames.isEmpty()) rawPetFrames = loadAnimationFrames(ctx, "sprites/pet")
 
-        // Спрайты полёта/падения: sprites/fly/fly_front/fly_front.png (в assets корень sprites/ попадает как "fly/...")
+        // Спрайты полёта/падения
         rawFlyFront = loadSingleBitmap(
             ctx,
             listOf(
@@ -310,10 +353,55 @@ class ClawdSpriteView(context: Context) : View(context) {
             )
         )
 
+        // Спрайты злости: sprites/angry_front/angry_front.png (и left/right)
+        rawAngryFront = loadSingleBitmap(
+            ctx,
+            listOf(
+                "angry_front/angry_front.png",
+                "sprites/angry_front/angry_front.png",
+                "angry/angry_front/angry_front.png",
+                "sprites/angry/angry_front/angry_front.png",
+                "angry_front.png",
+                "sprites/angry_front.png",
+                "angry/front.png"
+            )
+        )
+        rawAngryLeft = loadSingleBitmap(
+            ctx,
+            listOf(
+                "angry_left/angry_left.png",
+                "sprites/angry_left/angry_left.png",
+                "angry/angry_left/angry_left.png",
+                "sprites/angry/angry_left/angry_left.png",
+                "angry_left.png",
+                "sprites/angry_left.png",
+                "angry/left.png"
+            )
+        )
+        rawAngryRight = loadSingleBitmap(
+            ctx,
+            listOf(
+                "angry_right/angry_right.png",
+                "sprites/angry_right/angry_right.png",
+                "angry/angry_right/angry_right.png",
+                "sprites/angry/angry_right/angry_right.png",
+                "angry_right.png",
+                "sprites/angry_right.png",
+                "angry/right.png"
+            )
+        )
+
         reloadSelectedHatBitmap(ctx)
         heartBitmap = loadSingleBitmap(
             ctx,
-            listOf("items/love.png", "sprites/items/love.png", "love.png")
+            listOf(
+                "items/love.png",
+                "sprites/items/love.png",
+                "love.png",
+                "items/heart.png",
+                "sprites/items/heart.png",
+                "heart.png"
+            )
         )
 
         if (rawIdleSprites.isNotEmpty()) {
@@ -332,7 +420,6 @@ class ClawdSpriteView(context: Context) : View(context) {
             }
         }
     }
-
 
     private fun reloadSelectedHatBitmap(ctx: Context) {
         if (selectedHatFile.isBlank()) {
@@ -353,17 +440,33 @@ class ClawdSpriteView(context: Context) : View(context) {
     }
 
     private fun loadSingleBitmap(ctx: Context, candidatePaths: List<String>): Bitmap? {
-        val opts = BitmapFactory.Options().apply { inScaled = false }
+        val opts = BitmapFactory.Options().apply {
+            inScaled = false
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
         for (path in candidatePaths) {
             try {
                 ctx.assets.open(path).use { stream ->
-                    val bmp = BitmapFactory.decodeStream(stream, null, opts)
-                    if (bmp != null) return bmp
+                    val decoded = BitmapFactory.decodeStream(stream, null, opts)
+                    if (decoded != null && decoded.width > 0 && decoded.height > 0) {
+                        return ensureArgb8888(decoded)
+                    }
                 }
             } catch (_: Throwable) {
             }
         }
         return null
+    }
+
+    private fun ensureArgb8888(bmp: Bitmap): Bitmap {
+        if (bmp.config == Bitmap.Config.ARGB_8888 && !bmp.isRecycled) {
+            return bmp
+        }
+        return try {
+            bmp.copy(Bitmap.Config.ARGB_8888, false) ?: bmp
+        } catch (_: Throwable) {
+            bmp
+        }
     }
 
     private fun loadFolderIntoMap(ctx: Context, folder: String, prefixToStrip: String, out: MutableMap<String, Bitmap>) {
@@ -373,7 +476,10 @@ class ClawdSpriteView(context: Context) : View(context) {
             null
         } ?: return
 
-        val opts = BitmapFactory.Options().apply { inScaled = false }
+        val opts = BitmapFactory.Options().apply {
+            inScaled = false
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
         for (file in files) {
             val lower = file.lowercase()
             if (!lower.endsWith(".png") && !lower.endsWith(".webp")) continue
@@ -382,7 +488,7 @@ class ClawdSpriteView(context: Context) : View(context) {
             try {
                 ctx.assets.open("$folder/$file").use { stream ->
                     val bmp = BitmapFactory.decodeStream(stream, null, opts)
-                    if (bmp != null) out[dirKey] = bmp
+                    if (bmp != null) out[dirKey] = ensureArgb8888(bmp)
                 }
             } catch (_: Throwable) {
             }
@@ -403,13 +509,16 @@ class ClawdSpriteView(context: Context) : View(context) {
             }
             .sortedWith(compareBy({ it.substringBeforeLast('.').toIntOrNull() ?: Int.MAX_VALUE }, { it }))
 
-        val opts = BitmapFactory.Options().apply { inScaled = false }
+        val opts = BitmapFactory.Options().apply {
+            inScaled = false
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
         val result = ArrayList<Bitmap>(imageFiles.size)
         for (file in imageFiles) {
             try {
                 ctx.assets.open("$folder/$file").use { stream ->
                     val bmp = BitmapFactory.decodeStream(stream, null, opts)
-                    if (bmp != null) result.add(bmp)
+                    if (bmp != null) result.add(ensureArgb8888(bmp))
                 }
             } catch (_: Throwable) {
             }
@@ -439,6 +548,10 @@ class ClawdSpriteView(context: Context) : View(context) {
         flyFront = rawFlyFront?.let { recolorBitmap(it, bodyColor, isDarkBody) }
         flyLeft = rawFlyLeft?.let { recolorBitmap(it, bodyColor, isDarkBody) }
         flyRight = rawFlyRight?.let { recolorBitmap(it, bodyColor, isDarkBody) }
+
+        angryFront = rawAngryFront?.let { recolorBitmap(it, bodyColor, isDarkBody) }
+        angryLeft = rawAngryLeft?.let { recolorBitmap(it, bodyColor, isDarkBody) }
+        angryRight = rawAngryRight?.let { recolorBitmap(it, bodyColor, isDarkBody) }
     }
 
     private fun isColorVeryDark(color: Int): Boolean {
@@ -555,13 +668,76 @@ class ClawdSpriteView(context: Context) : View(context) {
 
     fun isJumpBusy(): Boolean = jumpState != JumpVisualState.NONE
 
+    fun isHighJumpActive(): Boolean = jumpState != JumpVisualState.NONE && isHighBoostedJump
+
+    fun isLowTapJumpActive(): Boolean = jumpState != JumpVisualState.NONE && isLowTapJump
+
+    /**
+     * Быстрый невысокий прыжок по одиночному нажатию (на 3 пикселя, за ~0.38 сек).
+     */
+    fun startLowTapJump(movingRight: Boolean = facingRight) {
+        jumpState = JumpVisualState.JUMP_ANIM
+        jumpAnimTime = 0f
+        jumpVerticalOffsetScreenPx = 0f
+        jumpStartOffsetScreenPx = 0f
+        isLowTapJump = true
+        isHighBoostedJump = false
+        isWalking = false
+        isFallingPose = false
+        facingRight = movingRight
+
+        currentClimbDeltaScreenPx = 0f
+        currentJumpApexScreenPx = 3f * p
+
+        // Быстрый цикл: ~0.38 сек всего (взлёт к 0.16с, приземление к 0.28с, финиш к 0.38с)
+        jumpTakeoffEndSec = 0.04f
+        jumpApexSec = 0.16f
+        jumpTouchDownSec = 0.28f
+
+        val dirKey = if (movingRight) "right" else "left"
+        if (idleSprites.containsKey(dirKey)) {
+            currentDirection = dirKey
+        }
+    }
+
+    /**
+     * Повторное нажатие в процессе прыжка: подпрыгивает на 20-30 пикселей относительно высоты начала прыжка.
+     */
+    fun boostToHighJump() {
+        val highPx = 20 + Random.nextInt(11) // 20..30 пикселей
+        val targetApexScreenPx = highPx * p
+
+        jumpState = JumpVisualState.JUMP_ANIM
+        isLowTapJump = false
+        isHighBoostedJump = true
+        isWalking = false
+        isFallingPose = false
+
+        // Продолжаем плавно с текущей высоты прыжка до новой вершины (20-30 px относительно высоты старта)
+        jumpStartOffsetScreenPx = jumpVerticalOffsetScreenPx
+        currentClimbDeltaScreenPx = 0f
+        currentJumpApexScreenPx = max(targetApexScreenPx, jumpVerticalOffsetScreenPx + 12f * p)
+
+        jumpTakeoffEndSec = 0.02f
+        jumpApexSec = 0.27f
+        jumpTouchDownSec = 0.56f
+        jumpAnimTime = jumpTakeoffEndSec
+    }
+
     fun startJumpAnimation(climbDeltaScreenPx: Float = 0f, movingRight: Boolean = true) {
         jumpState = JumpVisualState.JUMP_ANIM
         jumpAnimTime = 0f
         jumpVerticalOffsetScreenPx = 0f
+        jumpStartOffsetScreenPx = 0f
+        isLowTapJump = false
+        isHighBoostedJump = false
         isWalking = false
         isFallingPose = false
         facingRight = movingRight
+
+        jumpTakeoffEndSec = 0.14f
+        jumpApexSec = 0.43f
+        jumpTouchDownSec = 0.67f
 
         val minH = jumpHeightMinPx
         val maxH = jumpHeightMaxPx.coerceAtLeast(minH)
@@ -588,11 +764,14 @@ class ClawdSpriteView(context: Context) : View(context) {
 
     fun startLandingAfterBounce() {
         isFallingPose = false
+        isLowTapJump = false
+        isHighBoostedJump = false
         val activeJumpSet = activeJumpFrames()
         if (activeJumpSet.isNotEmpty()) {
             jumpState = JumpVisualState.LANDING
             landingTimer = landingDurationSec
             jumpVerticalOffsetScreenPx = 0f
+            jumpStartOffsetScreenPx = 0f
             currentClimbDeltaScreenPx = 0f
             val dirKey = if (facingRight) "right" else "left"
             if (idleSprites.containsKey(dirKey)) {
@@ -601,6 +780,7 @@ class ClawdSpriteView(context: Context) : View(context) {
         } else {
             jumpState = JumpVisualState.NONE
             jumpVerticalOffsetScreenPx = 0f
+            jumpStartOffsetScreenPx = 0f
             currentClimbDeltaScreenPx = 0f
         }
     }
@@ -608,7 +788,10 @@ class ClawdSpriteView(context: Context) : View(context) {
     fun clearJumpState() {
         jumpState = JumpVisualState.NONE
         jumpVerticalOffsetScreenPx = 0f
+        jumpStartOffsetScreenPx = 0f
         currentClimbDeltaScreenPx = 0f
+        isLowTapJump = false
+        isHighBoostedJump = false
     }
 
     private fun baseSpriteWidth(): Float = baseGridW * p
@@ -621,18 +804,20 @@ class ClawdSpriteView(context: Context) : View(context) {
     fun bodyLeftOffset(): Float = 0f
     fun bodyWidth(): Float = baseSpriteWidth()
 
-    private val tFrame0End = 0.05f
-    private val tFrame1End = 0.14f
-    private val tFrame2End = 0.19f
-    private val tApex = 0.43f
-    private val tTouchDown = 0.67f
-
     fun stepAnimation(dt: Float): Boolean {
         animTime += dt
         var climbCompletedNow = false
 
         if (isPetting) {
             petAnimTime += dt * petSpeedMultiplier
+        }
+
+        if (isAngry) {
+            angryTimer -= dt
+            if (angryTimer <= 0f) {
+                isAngry = false
+                angryTimer = 0f
+            }
         }
 
         // Обновление частиц сердечек
@@ -657,10 +842,15 @@ class ClawdSpriteView(context: Context) : View(context) {
             }
         }
 
-        val t8End = tTouchDown + 0.05f
-        val t9End = t8End + landingDurationSec
-        val t10End = t9End + 0.06f
-        val t11End = t10End + 0.05f
+        val landStep1 = if (isLowTapJump) 0.025f else 0.05f
+        val landStep2 = if (isLowTapJump) 0.035f else landingDurationSec
+        val landStep3 = if (isLowTapJump) 0.025f else 0.06f
+        val landStep4 = if (isLowTapJump) 0.015f else 0.05f
+
+        val t8End = jumpTouchDownSec + landStep1
+        val t9End = t8End + landStep2
+        val t10End = t9End + landStep3
+        val t11End = t10End + landStep4
 
         if (jumpState == JumpVisualState.JUMP_ANIM) {
             jumpAnimTime += dt
@@ -670,15 +860,18 @@ class ClawdSpriteView(context: Context) : View(context) {
                     climbCompletedNow = true
                 }
                 jumpVerticalOffsetScreenPx = 0f
+                jumpStartOffsetScreenPx = 0f
                 currentClimbDeltaScreenPx = 0f
-            } else if (jumpAnimTime <= tFrame1End) {
-                jumpVerticalOffsetScreenPx = 0f
-            } else if (jumpAnimTime < tApex) {
-                val u = ((jumpAnimTime - tFrame1End) / (tApex - tFrame1End)).coerceIn(0f, 1f)
+                isLowTapJump = false
+                isHighBoostedJump = false
+            } else if (jumpAnimTime <= jumpTakeoffEndSec) {
+                jumpVerticalOffsetScreenPx = jumpStartOffsetScreenPx
+            } else if (jumpAnimTime < jumpApexSec) {
+                val u = ((jumpAnimTime - jumpTakeoffEndSec) / (jumpApexSec - jumpTakeoffEndSec)).coerceIn(0f, 1f)
                 val easeOut = 1f - (1f - u).pow(2f)
-                jumpVerticalOffsetScreenPx = easeOut * currentJumpApexScreenPx
-            } else if (jumpAnimTime < tTouchDown) {
-                val u = ((jumpAnimTime - tApex) / (tTouchDown - tApex)).coerceIn(0f, 1f)
+                jumpVerticalOffsetScreenPx = jumpStartOffsetScreenPx + easeOut * (currentJumpApexScreenPx - jumpStartOffsetScreenPx)
+            } else if (jumpAnimTime < jumpTouchDownSec) {
+                val u = ((jumpAnimTime - jumpApexSec) / (jumpTouchDownSec - jumpApexSec)).coerceIn(0f, 1f)
                 val easeIn = u.pow(2f)
                 jumpVerticalOffsetScreenPx = currentJumpApexScreenPx - easeIn * (currentJumpApexScreenPx - currentClimbDeltaScreenPx)
             } else {
@@ -754,7 +947,6 @@ class ClawdSpriteView(context: Context) : View(context) {
     private fun pickPetFramePingPong(): Bitmap? {
         if (petFrames.isEmpty()) return null
         if (petFrames.size == 1) return petFrames[0]
-        // Пинг-понг цикл: 0, 1, 2, 1, 0, 1, 2, 1... (период = 2 * (size - 1))
         val period = (petFrames.size - 1) * 2
         val step = ((petAnimTime * 7.5f).toInt() % period + period) % period
         val idx = if (step < petFrames.size) step else period - step
@@ -769,24 +961,37 @@ class ClawdSpriteView(context: Context) : View(context) {
         }
     }
 
+    private fun pickAngrySprite(): Bitmap? {
+        return when (currentDirection) {
+            "left" -> angryLeft ?: angryFront ?: angryRight
+            "right" -> angryRight ?: angryFront ?: angryLeft
+            else -> angryFront ?: angryLeft ?: angryRight
+        }
+    }
+
     private fun pickJumpFrameByTimeline(): Bitmap? {
         val set = activeJumpFrames()
         if (set.isEmpty()) return null
         val t = jumpAnimTime
-        val t8End = tTouchDown + 0.05f
-        val t9End = t8End + landingDurationSec
-        val t10End = t9End + 0.06f
+        val f0 = jumpTakeoffEndSec * 0.35f
+        val f2 = jumpTakeoffEndSec + (jumpApexSec - jumpTakeoffEndSec) * 0.18f
+        val landStep1 = if (isLowTapJump) 0.025f else 0.05f
+        val landStep2 = if (isLowTapJump) 0.035f else landingDurationSec
+        val landStep3 = if (isLowTapJump) 0.025f else 0.06f
+        val t8End = jumpTouchDownSec + landStep1
+        val t9End = t8End + landStep2
+        val t10End = t9End + landStep3
 
         return when {
-            t < tFrame0End -> frameByIndex(set, 0)
-            t < tFrame1End -> frameByIndex(set, 1)
-            t < tFrame2End -> frameByIndex(set, 2)
-            t < tApex -> {
-                val u = ((t - tFrame2End) / (tApex - tFrame2End)).coerceIn(0f, 0.999f)
+            t < f0 -> frameByIndex(set, 0)
+            t < jumpTakeoffEndSec -> frameByIndex(set, 1)
+            t < f2 -> frameByIndex(set, 2)
+            t < jumpApexSec -> {
+                val u = ((t - f2) / (jumpApexSec - f2)).coerceIn(0f, 0.999f)
                 if (u < 0.5f) frameByIndex(set, 3) else frameByIndex(set, 4)
             }
-            t < tTouchDown -> {
-                val u = ((t - tApex) / (tTouchDown - tApex)).coerceIn(0f, 0.999f)
+            t < jumpTouchDownSec -> {
+                val u = ((t - jumpApexSec) / (jumpTouchDownSec - jumpApexSec)).coerceIn(0f, 0.999f)
                 when {
                     u < 0.34f -> frameByIndex(set, 5)
                     u < 0.68f -> frameByIndex(set, 6)
@@ -816,6 +1021,9 @@ class ClawdSpriteView(context: Context) : View(context) {
             }
             isFallingPose && pickFlySprite() != null -> {
                 pickFlySprite()
+            }
+            isAngry && pickAngrySprite() != null -> {
+                pickAngrySprite()
             }
             isWalking -> {
                 val frames = if (facingRight) walkRightFrames else walkLeftFrames
@@ -883,7 +1091,6 @@ class ClawdSpriteView(context: Context) : View(context) {
             val hatW = hat.width * p
             val hatH = hat.height * p
             val hatLeft = (centerX - hatW / 2f).toInt()
-            // Базово шапки налезают на 1 пикс. на голову, а hatears.png — на 3 пикс. (на 2 пикс. ниже)
             val overlapPx = if (selectedHatFile.equals("hatears.png", ignoreCase = true)) 3f else 1f
             val hatBottom = (visualTop + overlapPx * p + hatLagOffsetScreenPx).toInt()
             val hatTop = (hatBottom - hatH).toInt()
@@ -892,7 +1099,6 @@ class ClawdSpriteView(context: Context) : View(context) {
             visualTop = minOf(visualTop, hatTop.toFloat())
         }
 
-        // Отрисовка частиц сердечек (sprites/items/love.png)
         if (heartParticles.isNotEmpty()) {
             drawHearts(canvas)
         }
@@ -907,18 +1113,48 @@ class ClawdSpriteView(context: Context) : View(context) {
         val hBmp = heartBitmap
         for (h in heartParticles) {
             val alphaRatio = (1f - (h.age / h.maxAge)).coerceIn(0f, 1f)
-            heartPaint.alpha = (alphaRatio * 255).toInt()
-            if (hBmp != null && hBmp.width > 0 && hBmp.height > 0) {
-                val hw = hBmp.width * p * 0.55f * h.scale
-                val hh = hBmp.height * p * 0.55f * h.scale
-                val l = (h.x - hw / 2f).toInt()
-                val t = (h.y - hh / 2f).toInt()
-                heartDstRect.set(l, t, (l + hw).toInt(), (t + hh).toInt())
-                canvas.drawBitmap(hBmp, null, heartDstRect, heartPaint)
+            val alphaInt = (alphaRatio * 255f).roundToInt().coerceIn(0, 255)
+            heartPaint.alpha = alphaInt
+            heartPaint.colorFilter = null
+            heartPaint.shader = null
+            heartPaint.isFilterBitmap = false
+            heartPaint.isAntiAlias = false
+
+            if (hBmp != null && !hBmp.isRecycled && hBmp.width > 0 && hBmp.height > 0) {
+                val hw = (hBmp.width * p * 0.65f * h.scale).roundToInt().coerceAtLeast(hBmp.width)
+                val hh = (hBmp.height * p * 0.65f * h.scale).roundToInt().coerceAtLeast(hBmp.height)
+                val l = (h.x - hw / 2f).roundToInt()
+                val t = (h.y - hh / 2f).roundToInt()
+                heartSrcRect.set(0, 0, hBmp.width, hBmp.height)
+                heartDstRect.set(l, t, l + hw, t + hh)
+                canvas.drawBitmap(hBmp, heartSrcRect, heartDstRect, heartPaint)
             } else {
-                fallbackPaint.color = Color.argb((alphaRatio * 255).toInt(), 244, 63, 94)
-                val sz = p * 1.4f * h.scale
-                canvas.drawRect(h.x - sz, h.y - sz, h.x + sz, h.y + sz, fallbackPaint)
+                // Пиксельное сердечко 7x6, если текстура не найдена в assets
+                fallbackPaint.color = Color.argb(alphaInt, 244, 63, 94)
+                val px = (p * 0.55f * h.scale).coerceAtLeast(2f)
+                val rows = arrayOf(
+                    intArrayOf(0, 1, 1, 0, 1, 1, 0),
+                    intArrayOf(1, 1, 1, 1, 1, 1, 1),
+                    intArrayOf(1, 1, 1, 1, 1, 1, 1),
+                    intArrayOf(0, 1, 1, 1, 1, 1, 0),
+                    intArrayOf(0, 0, 1, 1, 1, 0, 0),
+                    intArrayOf(0, 0, 0, 1, 0, 0, 0)
+                )
+                val startX = h.x - (7 * px) / 2f
+                val startY = h.y - (6 * px) / 2f
+                for (r in rows.indices) {
+                    for (c in rows[r].indices) {
+                        if (rows[r][c] == 1) {
+                            canvas.drawRect(
+                                startX + c * px,
+                                startY + r * px,
+                                startX + (c + 1) * px,
+                                startY + (r + 1) * px,
+                                fallbackPaint
+                            )
+                        }
+                    }
+                }
             }
         }
     }

@@ -5,11 +5,14 @@ import kotlin.random.Random
 
 object PhraseRepository {
 
+    private const val CUSTOM_PREFS = "pixel_clawd_custom_phrases"
+
     enum class ActionType(val fileName: String, val title: String) {
         IDLE("idle.txt", "Ничего не делает"),
         GRAB("grab.txt", "Забрали / тащат"),
         TAP("tap.txt", "Нажали / прыгнул"),
-        PET("pet.txt", "Погладили")
+        PET("pet.txt", "Погладили"),
+        ANGRY("angry.txt", "Злой / разозлился")
     }
 
     private val defaultPools: Map<ActionType, List<String>> = mapOf(
@@ -49,6 +52,13 @@ object PhraseRepository {
             "Не останавливайся! ♥",
             "Уиии, гладят!",
             "Люблю тебя, человек!"
+        ),
+        ActionType.ANGRY to listOf(
+            "Хватит меня тыкать!",
+            "Ты сам напросился!",
+            "Я сейчас укушу за палец!",
+            "Всё, я злой Клодик!",
+            "Прекрати немедленно!"
         )
     )
 
@@ -61,15 +71,29 @@ object PhraseRepository {
     }
 
     fun reload(context: Context) {
+        val sp = context.getSharedPreferences(CUSTOM_PREFS, Context.MODE_PRIVATE)
         for (type in ActionType.values()) {
-            val fromAssets = loadLinesFromAssets(context, type.fileName)
-            loadedPools[type] = if (fromAssets.isNotEmpty()) {
-                fromAssets
+            val hasCustom = sp.getBoolean("has_custom_${type.name}", false)
+            if (hasCustom) {
+                val raw = sp.getString("phrases_${type.name}", "") ?: ""
+                val parsed = parseLines(raw)
+                loadedPools[type] = if (parsed.isNotEmpty()) parsed else defaultPools[type].orEmpty()
             } else {
-                defaultPools[type].orEmpty()
+                val fromAssets = loadLinesFromAssets(context, type.fileName)
+                loadedPools[type] = if (fromAssets.isNotEmpty()) {
+                    fromAssets
+                } else {
+                    defaultPools[type].orEmpty()
+                }
             }
         }
         isLoaded = true
+    }
+
+    private fun parseLines(raw: String): List<String> {
+        return raw.lines()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("#") && !it.startsWith("//") }
     }
 
     private fun loadLinesFromAssets(ctx: Context, fileName: String): List<String> {
@@ -96,6 +120,45 @@ object PhraseRepository {
     fun getPool(context: Context, type: ActionType): List<String> {
         ensureLoaded(context)
         return loadedPools[type].orEmpty()
+    }
+
+    fun getEditableText(context: Context, type: ActionType): String {
+        return getPool(context, type).joinToString("\n")
+    }
+
+    fun saveCustomPhrases(context: Context, type: ActionType, rawText: String) {
+        val parsed = parseLines(rawText)
+        val sp = context.getSharedPreferences(CUSTOM_PREFS, Context.MODE_PRIVATE)
+        if (parsed.isEmpty()) {
+            resetToDefault(context, type)
+            return
+        }
+        sp.edit()
+            .putBoolean("has_custom_${type.name}", true)
+            .putString("phrases_${type.name}", parsed.joinToString("\n"))
+            .apply()
+        loadedPools[type] = parsed
+        isLoaded = true
+    }
+
+    fun resetToDefault(context: Context, type: ActionType) {
+        context.getSharedPreferences(CUSTOM_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .remove("has_custom_${type.name}")
+            .remove("phrases_${type.name}")
+            .apply()
+        val fromAssets = loadLinesFromAssets(context, type.fileName)
+        loadedPools[type] = if (fromAssets.isNotEmpty()) {
+            fromAssets
+        } else {
+            defaultPools[type].orEmpty()
+        }
+        isLoaded = true
+    }
+
+    fun hasCustomOverride(context: Context, type: ActionType): Boolean {
+        return context.getSharedPreferences(CUSTOM_PREFS, Context.MODE_PRIVATE)
+            .getBoolean("has_custom_${type.name}", false)
     }
 
     fun pickRandom(context: Context, type: ActionType, exclude: String? = null): String? {

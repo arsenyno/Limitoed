@@ -79,6 +79,11 @@ class ClawdOverlayService : Service(), SensorEventListener {
     private var dragStartPosY = 0f
     private var velocityTracker: VelocityTracker? = null
 
+    // Счётчик частых одиночных нажатий без высокого прыжка (после 5 нажатий на 6-е Клодик злится)
+    private var consecutiveLowTapCount = 0
+    private var lastLowTapTimeMs = 0L
+    private var touchDownWasJumpBusy = false
+
     private var lastFrameMs = 0L
     private var lastTouchSyncX = -9999
     private var lastTouchSyncY = -9999
@@ -87,6 +92,7 @@ class ClawdOverlayService : Service(), SensorEventListener {
         if (!isDragging && !clawdView.isJumpBusy()) {
             isPetting = true
             isWalking = false
+            consecutiveLowTapCount = 0
             petHeartAccum = 0.65f
             petVibAccum = 0.65f
             clawdView.setPetting(true, 1.0f)
@@ -120,7 +126,6 @@ class ClawdOverlayService : Service(), SensorEventListener {
             }
 
             if (isPetting) {
-                // Мягкое фоновое сердечко и лёгкий отклик, даже если палец просто лежит на Клодике
                 petHeartAccum += dt * 1.4f
                 if (petHeartAccum >= 1.0f) {
                     petHeartAccum -= 1.0f
@@ -252,18 +257,13 @@ class ClawdOverlayService : Service(), SensorEventListener {
         return bestRect
     }
 
-    private fun triggerJumpAnimationOnly(fromTap: Boolean) {
+    private fun triggerAutoJump() {
         isWalking = false
         isThrown = false
         clawdView.setFallingState(false)
         clawdView.setWalking(false, vx >= 0f)
 
-        val upperPlat = if (!fromTap || Random.nextFloat() < 0.65f) {
-            findReachablePlatformDirectlyAbove()
-        } else {
-            null
-        }
-
+        val upperPlat = findReachablePlatformDirectlyAbove()
         if (upperPlat != null) {
             val feetOffset = clawdView.feetOffsetFromTop()
             val targetPosY = upperPlat.top.toFloat() - feetOffset
@@ -276,9 +276,64 @@ class ClawdOverlayService : Service(), SensorEventListener {
             pendingClimbTargetPosY = null
             clawdView.startJumpAnimation(climbDeltaScreenPx = 0f, movingRight = (vx >= 0f))
         }
+    }
 
-        if (fromTap) {
-            triggerHaptic(config.vibTapMs)
+    private fun handleUserTap() {
+        val now = SystemClock.uptimeMillis()
+
+        // Если нажали повторно, пока Клодик ещё в процессе прыжка -> высокий прыжок на 20-30 пикселей!
+        if (clawdView.isJumpBusy()) {
+            if (!clawdView.isHighJumpActive()) {
+                consecutiveLowTapCount = 0
+                pendingClimbPlatform = null
+                pendingClimbTargetPosY = null
+                clawdView.boostToHighJump()
+                triggerHaptic(config.vibTapMs)
+                if (clawdView.isAngryState()) {
+                    sayActionPhrase(PhraseRepository.ActionType.ANGRY)
+                } else {
+                    sayActionPhrase(PhraseRepository.ActionType.TAP)
+                }
+            }
+            return
+        }
+
+        if (!isGrounded) return
+
+        // Проверяем частоту нажатий (если между тапами прошло больше 2.5 сек, серия сбрасывается)
+        if (now - lastLowTapTimeMs > 2500L) {
+            consecutiveLowTapCount = 0
+        }
+        lastLowTapTimeMs = now
+
+        // После 5 частых нажатий без высокого прыжка на 6-е нажатие Клодик злится!
+        if (consecutiveLowTapCount >= 5) {
+            consecutiveLowTapCount = 0
+            isWalking = false
+            isThrown = false
+            pendingClimbPlatform = null
+            pendingClimbTargetPosY = null
+            clawdView.setFallingState(false)
+            clawdView.setWalking(false, vx >= 0f)
+            clawdView.setAngry(true, config.phraseShowDurationSec.coerceAtLeast(3.2f))
+            triggerHaptic(config.vibBounceMs)
+            sayActionPhrase(PhraseRepository.ActionType.ANGRY)
+            return
+        }
+
+        // Обычное одиночное нажатие: быстрый невысокий прыжок на 3 пикселя (0.3-0.5 сек)
+        consecutiveLowTapCount += 1
+        isWalking = false
+        isThrown = false
+        pendingClimbPlatform = null
+        pendingClimbTargetPosY = null
+        clawdView.setFallingState(false)
+        clawdView.setWalking(false, vx >= 0f)
+        clawdView.startLowTapJump(movingRight = (vx >= 0f))
+        triggerHaptic(config.vibTapMs)
+        if (clawdView.isAngryState()) {
+            sayActionPhrase(PhraseRepository.ActionType.ANGRY)
+        } else {
             sayActionPhrase(PhraseRepository.ActionType.TAP)
         }
     }
@@ -359,14 +414,12 @@ class ClawdOverlayService : Service(), SensorEventListener {
                 isThrown &&
                 currentSpeed >= config.noclipSpeedThreshold
 
-            // Поза падения / полёта с поднятыми ручками
             val showFallPose = !clawdView.isJumpBusy() && (vy > 210f || isThrown)
             clawdView.setFallingState(showFallPose, vx)
 
             var nextPosX = prevX + vx * dt
             var nextPosY = prevY + vy * dt
 
-            // Края экрана: в новой физике без ограничения скорости стенки сохраняют больше импульса
             val wallRestitution = when {
                 config.newPhysicsEnabled && isThrown -> 0.84f
                 isThrown -> 0.74f
@@ -397,7 +450,6 @@ class ClawdOverlayService : Service(), SensorEventListener {
                 }
             }
 
-            // Столкновения со стенками и потолками интерфейсных блоков (пропускаются при высокой скорости в новой физике)
             if (!isPhasingThroughObjects && isThrown && hypot(vx, vy) > 220f) {
                 val nextLeft = nextPosX
                 val nextRight = nextPosX + bodyW
@@ -439,7 +491,6 @@ class ClawdOverlayService : Service(), SensorEventListener {
             var landedPlat: Rect? = null
             var bestTop = Float.MAX_VALUE
 
-            // При высокой скорости в новой физике Клодик пролетает сквозь платформы и приземляется только когда замедлится
             if (!isPhasingThroughObjects && vy >= 0f) {
                 for (rect in platforms) {
                     if (nextCenterX >= rect.left - 6f && nextCenterX <= rect.right + 6f) {
@@ -466,10 +517,17 @@ class ClawdOverlayService : Service(), SensorEventListener {
                 return
             }
 
+            // Пока Клодик злится, он стоит на месте и сердито смотрит
+            if (clawdView.isAngryState()) {
+                isWalking = false
+                clawdView.setWalking(false, vx >= 0f)
+                return
+            }
+
             randomJumpTimer -= dt
             if (randomJumpTimer <= 0f) {
                 randomJumpTimer = nextAutoJumpDelay()
-                triggerJumpAnimationOnly(fromTap = false)
+                triggerAutoJump()
                 return
             }
 
@@ -592,6 +650,7 @@ class ClawdOverlayService : Service(), SensorEventListener {
                 lookDirectionIntervalSec = it.getFloatExtra("lookDirectionIntervalSec", cfg.lookDirectionIntervalSec),
                 walkSwitchIntervalSec = it.getFloatExtra("walkSwitchIntervalSec", cfg.walkSwitchIntervalSec),
                 walkSpeedPx = it.getFloatExtra("walkSpeedPx", cfg.walkSpeedPx),
+                petDelayMs = it.getIntExtra("petDelayMs", cfg.petDelayMs).coerceIn(100, 1000),
                 phrasesEnabled = it.getBooleanExtra("phrasesEnabled", cfg.phrasesEnabled),
                 idlePhraseIntervalSec = it.getFloatExtra("idlePhraseIntervalSec", cfg.idlePhraseIntervalSec),
                 phraseShowDurationSec = it.getFloatExtra("phraseShowDurationSec", cfg.phraseShowDurationSec),
@@ -709,13 +768,11 @@ class ClawdOverlayService : Service(), SensorEventListener {
         }
 
         touchView.setOnTouchListener { _, event ->
-            if (clawdView.isJumpBusy() && !isDragging && !isPetting) {
-                return@setOnTouchListener true
-            }
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     isDragging = false
                     isPetting = false
+                    touchDownWasJumpBusy = clawdView.isJumpBusy()
                     touchStartX = event.rawX
                     touchStartY = event.rawY
                     lastTouchRawX = event.rawX
@@ -728,8 +785,10 @@ class ClawdOverlayService : Service(), SensorEventListener {
                         addMovement(event)
                     }
                     handler.removeCallbacks(startPettingRunnable)
-                    // Если зажали и не перемещали 1 секунду — запускаем режим глажения!
-                    handler.postDelayed(startPettingRunnable, 1000L)
+                    if (!touchDownWasJumpBusy) {
+                        val delayMs = config.petDelayMs.coerceIn(100, 1000).toLong()
+                        handler.postDelayed(startPettingRunnable, delayMs)
+                    }
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -742,7 +801,6 @@ class ClawdOverlayService : Service(), SensorEventListener {
                     lastTouchMoveMs = now
 
                     if (isPetting) {
-                        // В режиме глажения движения пальцем туда-сюда ускоряют анимацию, пускают больше сердечек и чаще вибрируют!
                         val speedNorm = (0.8f + rubSpeed / 450f).coerceIn(0.8f, 3.2f)
                         clawdView.setPetting(true, speedNorm)
                         petHeartAccum += stepDist / 42f
@@ -765,6 +823,7 @@ class ClawdOverlayService : Service(), SensorEventListener {
                     if (abs(dx) > 18 || abs(dy) > 18) {
                         handler.removeCallbacks(startPettingRunnable)
                         if (!isDragging) {
+                            consecutiveLowTapCount = 0
                             sayActionPhrase(PhraseRepository.ActionType.GRAB)
                         }
                         isDragging = true
@@ -823,8 +882,8 @@ class ClawdOverlayService : Service(), SensorEventListener {
                         pendingClimbPlatform = null
                         pendingClimbTargetPosY = null
                         actionTimer = nextWalkSwitchDelay()
-                    } else if (isGrounded) {
-                        triggerJumpAnimationOnly(fromTap = true)
+                    } else {
+                        handleUserTap()
                     }
                     isDragging = false
                     true

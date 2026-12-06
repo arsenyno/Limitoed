@@ -1,6 +1,7 @@
 package com.pixelclawd.overlay
 
 import android.app.ActivityManager
+import android.app.AlertDialog
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -15,15 +16,20 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
+import android.text.InputType
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
@@ -46,6 +52,8 @@ class MainActivity : AppCompatActivity() {
     private val previewHandler = Handler(Looper.getMainLooper())
     private var lastPreviewMs = 0L
     private var previewWalkMode = false
+    private var previewLowTapCount = 0
+    private var previewLastTapMs = 0L
 
     private val previewTick = object : Runnable {
         override fun run() {
@@ -183,17 +191,52 @@ class MainActivity : AppCompatActivity() {
                 config.customColorHex
             )
             setOnClickListener {
-                if (!isJumpBusy()) {
-                    previewWalkMode = false
-                    setPetting(false)
-                    setFallingState(false)
-                    setWalking(false, true)
-                    startJumpAnimation()
+                val now = SystemClock.uptimeMillis()
+                previewWalkMode = false
+                setPetting(false)
+                setFallingState(false)
+                setWalking(false, true)
+
+                if (isJumpBusy()) {
+                    if (!isHighJumpActive()) {
+                        previewLowTapCount = 0
+                        boostToHighJump()
+                        if (config.vibrationEnabled && config.vibTapMs > 0) {
+                            ClawdVibrator.vibrate(this@MainActivity, config.vibTapMs)
+                        }
+                        if (config.phrasesEnabled) {
+                            val type = if (isAngryState()) PhraseRepository.ActionType.ANGRY else PhraseRepository.ActionType.TAP
+                            val phrase = PhraseRepository.pickRandom(this@MainActivity, type, getCurrentPhrase())
+                            showPhrase(phrase, config.phraseShowDurationSec)
+                        }
+                    }
+                    return@setOnClickListener
+                }
+
+                if (now - previewLastTapMs > 2500L) {
+                    previewLowTapCount = 0
+                }
+                previewLastTapMs = now
+
+                if (previewLowTapCount >= 5) {
+                    previewLowTapCount = 0
+                    setAngry(true, config.phraseShowDurationSec.coerceAtLeast(3.2f))
+                    if (config.vibrationEnabled && config.vibBounceMs > 0) {
+                        ClawdVibrator.vibrate(this@MainActivity, config.vibBounceMs)
+                    }
+                    if (config.phrasesEnabled) {
+                        val phrase = PhraseRepository.pickRandom(this@MainActivity, PhraseRepository.ActionType.ANGRY, getCurrentPhrase())
+                        showPhrase(phrase, config.phraseShowDurationSec)
+                    }
+                } else {
+                    previewLowTapCount += 1
+                    startLowTapJump(true)
                     if (config.vibrationEnabled && config.vibTapMs > 0) {
                         ClawdVibrator.vibrate(this@MainActivity, config.vibTapMs)
                     }
                     if (config.phrasesEnabled) {
-                        val phrase = PhraseRepository.pickRandom(this@MainActivity, PhraseRepository.ActionType.TAP, getCurrentPhrase())
+                        val type = if (isAngryState()) PhraseRepository.ActionType.ANGRY else PhraseRepository.ActionType.TAP
+                        val phrase = PhraseRepository.pickRandom(this@MainActivity, type, getCurrentPhrase())
                         showPhrase(phrase, config.phraseShowDurationSec)
                     }
                 }
@@ -240,6 +283,7 @@ class MainActivity : AppCompatActivity() {
 
         val testPetBtn = createMiniChipButton("Погладить ♥") {
             previewWalkMode = false
+            previewLowTapCount = 0
             previewView.clearJumpState()
             previewView.setFallingState(false)
             previewView.setWalking(false, true)
@@ -276,7 +320,7 @@ class MainActivity : AppCompatActivity() {
 
         // Отдельная менюшка поведения, вибрации и фраз
         val behaviorMenuBtn = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
-            text = "Поведение, вибрация и фразы ⚙"
+            text = "Поведение и вибрация ⚙"
             textSize = 14f
             typeface = Typeface.DEFAULT_BOLD
             cornerRadius = dp(20)
@@ -285,6 +329,20 @@ class MainActivity : AppCompatActivity() {
             strokeWidth = 0
             setOnClickListener {
                 startActivity(Intent(this@MainActivity, BehaviorConfigActivity::class.java))
+            }
+        }
+
+        // Кнопка прямого редактирования фраз Клодика прямо в приложении
+        val editPhrasesBtn = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+            text = "Редактировать фразы Клодика 💬"
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            cornerRadius = dp(20)
+            setTextColor(onSecondaryContainer)
+            backgroundTintList = ColorStateList.valueOf(secondaryContainer)
+            strokeWidth = 0
+            setOnClickListener {
+                showPhraseEditorDialog()
             }
         }
 
@@ -435,7 +493,6 @@ class MainActivity : AppCompatActivity() {
             themeSection.addView(row)
         }
 
-        // Карточка-чип выбора "Свой RGB"
         val customThemeCard = MaterialCardView(this).apply {
             radius = dp(14).toFloat()
             cardElevation = 0f
@@ -538,7 +595,7 @@ class MainActivity : AppCompatActivity() {
         refreshThemeSelectionUI()
         themeCardContainer.addView(themeSection)
 
-        // Карточка параметров (Размер, Гравитация, Шапочка)
+        // Карточка параметров (Размер, Гравитация, Время до поглаживания, Шапочка)
         val paramsCard = MaterialCardView(this).apply {
             radius = dp(24).toFloat()
             cardElevation = 0f
@@ -605,6 +662,32 @@ class MainActivity : AppCompatActivity() {
                 config = config.copy(gravity = v)
                 ClawdConfigStore.save(this@MainActivity, config)
                 gravityLabel.text = "Гравитация: ${config.gravity.toInt()}"
+                syncToRunningServiceIfActive()
+            }
+        }
+
+        // Настройка времени удержания для начала поглаживания (0.1 - 1.0 сек, по умолчанию 0.5 сек)
+        val petDelayLabel = TextView(this).apply {
+            text = String.format(Locale.US, "Время до поглаживания: %.2f с", config.petDelayMs / 1000f)
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(onSurface)
+            setPadding(0, dp(10), 0, 0)
+        }
+
+        val petDelaySlider = Slider(this).apply {
+            valueFrom = 100f
+            valueTo = 1000f
+            stepSize = 50f
+            value = config.petDelayMs.toFloat().coerceIn(100f, 1000f)
+            thumbTintList = ColorStateList.valueOf(primaryColor)
+            trackActiveTintList = ColorStateList.valueOf(primaryColor)
+            trackInactiveTintList = ColorStateList.valueOf(surfaceContainerHigh)
+            addOnChangeListener { _, v, _ ->
+                val ms = v.toInt().coerceIn(100, 1000)
+                config = config.copy(petDelayMs = ms)
+                ClawdConfigStore.save(this@MainActivity, config)
+                petDelayLabel.text = String.format(Locale.US, "Время до поглаживания: %.2f с", ms / 1000f)
                 syncToRunningServiceIfActive()
             }
         }
@@ -717,7 +800,6 @@ class MainActivity : AppCompatActivity() {
             return card
         }
 
-        // Вариант «Без шапки»
         hatListRow.addView(
             createHatChip("", "Без шапки", null),
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
@@ -725,7 +807,6 @@ class MainActivity : AppCompatActivity() {
             }
         )
 
-        // Все доступные шапочки из sprites/items/ (кроме heart.png и love.png)
         availableHats.forEachIndexed { index, item ->
             hatListRow.addView(
                 createHatChip(item.fileName, item.displayName, item.previewBitmap),
@@ -742,6 +823,8 @@ class MainActivity : AppCompatActivity() {
         paramsSection.addView(sizeSlider)
         paramsSection.addView(gravityLabel)
         paramsSection.addView(gravitySlider)
+        paramsSection.addView(petDelayLabel)
+        paramsSection.addView(petDelaySlider)
         paramsSection.addView(hatHeaderRow)
         paramsSection.addView(hatScroll)
         paramsCard.addView(paramsSection)
@@ -840,6 +923,9 @@ class MainActivity : AppCompatActivity() {
             bottomMargin = dp(12)
         })
         root.addView(behaviorMenuBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(50)).apply {
+            bottomMargin = dp(8)
+        })
+        root.addView(editPhrasesBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(50)).apply {
             bottomMargin = cardSpacing
         })
         root.addView(themeCardContainer, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
@@ -862,6 +948,62 @@ class MainActivity : AppCompatActivity() {
         refreshOverlayStatus()
     }
 
+    private fun showPhraseEditorDialog() {
+        val types = PhraseRepository.ActionType.values()
+        var selectedType = types[0]
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(16), dp(20), dp(8))
+        }
+
+        val hintTv = TextView(this).apply {
+            text = "Каждая фраза с новой строки:"
+            textSize = 13f
+            setPadding(0, dp(10), 0, dp(6))
+        }
+
+        val editText = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            minLines = 6
+            maxLines = 12
+            gravity = Gravity.TOP or Gravity.START
+            setText(PhraseRepository.getEditableText(this@MainActivity, selectedType))
+        }
+
+        val spinnerItems = types.map { "${it.title} (${it.fileName})" }
+        val spinner = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, spinnerItems)
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                    selectedType = types[position]
+                    editText.setText(PhraseRepository.getEditableText(this@MainActivity, selectedType))
+                }
+                override fun onNothingSelected(parent: AdapterView<*>?) {}
+            }
+        }
+
+        container.addView(spinner)
+        container.addView(hintTv)
+        container.addView(editText)
+
+        AlertDialog.Builder(this)
+            .setTitle("Фразы Клодика")
+            .setView(container)
+            .setPositiveButton("Сохранить") { _, _ ->
+                PhraseRepository.saveCustomPhrases(this, selectedType, editText.text.toString())
+                syncToRunningServiceIfActive()
+                Toast.makeText(this, "Фразы для «${selectedType.title}» сохранены!", Toast.LENGTH_SHORT).show()
+            }
+            .setNeutralButton("Сбросить по умолч.") { _, _ ->
+                PhraseRepository.resetToDefault(this, selectedType)
+                syncToRunningServiceIfActive()
+                Toast.makeText(this, "Фразы «${selectedType.title}» сброшены", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
+    }
+
     private fun startOrUpdateOverlayService() {
         ClawdConfigStore.save(this, config)
         val svc = Intent(this, ClawdOverlayService::class.java).apply {
@@ -877,6 +1019,7 @@ class MainActivity : AppCompatActivity() {
             putExtra("walkSwitchIntervalSec", config.walkSwitchIntervalSec)
             putExtra("walkSpeedPx", config.walkSpeedPx)
             putExtra("autoJumpIntervalSec", config.autoJumpIntervalSec)
+            putExtra("petDelayMs", config.petDelayMs)
             putExtra("phrasesEnabled", config.phrasesEnabled)
             putExtra("idlePhraseIntervalSec", config.idlePhraseIntervalSec)
             putExtra("phraseShowDurationSec", config.phraseShowDurationSec)
