@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Пиксельный Клодик</string>
+    <string name="accessibility_service_description">Позволяет Клодику видеть пункты меню, кнопки и сообщения на экране, чтобы он мог на них стоять и не проваливаться.</string>
+</resources>

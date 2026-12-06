@@ -1,0 +1,982 @@
+package com.pixelclawd.overlay
+
+import android.app.ActivityManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.res.ColorStateList
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.provider.Settings
+import android.text.TextUtils
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import androidx.appcompat.app.AppCompatActivity
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.card.MaterialCardView
+import com.google.android.material.color.DynamicColors
+import com.google.android.material.color.MaterialColors
+import com.google.android.material.slider.Slider
+import java.util.Locale
+
+class MainActivity : AppCompatActivity() {
+
+    private var config = ClawdBehaviorConfig()
+
+    private lateinit var previewView: ClawdSpriteView
+    private lateinit var accessibilityStatus: TextView
+    private lateinit var overlayStatusBadge: TextView
+    private val themeCards = LinkedHashMap<String, MaterialCardView>()
+
+    private val previewHandler = Handler(Looper.getMainLooper())
+    private var lastPreviewMs = 0L
+    private var previewWalkMode = false
+
+    private val previewTick = object : Runnable {
+        override fun run() {
+            val now = SystemClock.uptimeMillis()
+            val dt = if (lastPreviewMs == 0L) 0.016f else ((now - lastPreviewMs) / 1000f).coerceIn(0.004f, 0.05f)
+            lastPreviewMs = now
+
+            if (::previewView.isInitialized) {
+                previewView.stepAnimation(dt)
+                previewView.invalidate()
+            }
+            previewHandler.postDelayed(this, 16L)
+        }
+    }
+
+    private fun dp(value: Int): Int {
+        return TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            value.toFloat(),
+            resources.displayMetrics
+        ).toInt()
+    }
+
+    private fun monetColor(attr: Int, fallbackHex: String): Int {
+        return MaterialColors.getColor(this, attr, Color.parseColor(fallbackHex))
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        DynamicColors.applyToActivityIfAvailable(this)
+        super.onCreate(savedInstanceState)
+
+        config = ClawdConfigStore.load(this)
+        PhraseRepository.ensureLoaded(this)
+
+        val surfaceBg = monetColor(com.google.android.material.R.attr.colorSurface, "#121318")
+        val surfaceContainer = monetColor(com.google.android.material.R.attr.colorSurfaceContainer, "#1E2028")
+        val surfaceContainerHigh = monetColor(com.google.android.material.R.attr.colorSurfaceContainerHigh, "#282A34")
+        val onSurface = monetColor(com.google.android.material.R.attr.colorOnSurface, "#E3E2E9")
+        val onSurfaceVariant = monetColor(com.google.android.material.R.attr.colorOnSurfaceVariant, "#C4C6D0")
+        val primaryColor = monetColor(androidx.appcompat.R.attr.colorPrimary, "#ADC6FF")
+        val onPrimaryColor = monetColor(com.google.android.material.R.attr.colorOnPrimary, "#102F60")
+        val secondaryContainer = monetColor(com.google.android.material.R.attr.colorSecondaryContainer, "#3E4759")
+        val onSecondaryContainer = monetColor(com.google.android.material.R.attr.colorOnSecondaryContainer, "#DAE2F9")
+        val outlineVariant = monetColor(com.google.android.material.R.attr.colorOutlineVariant, "#44474F")
+
+        window.statusBarColor = surfaceBg
+        window.navigationBarColor = surfaceBg
+
+        val scroll = ScrollView(this).apply {
+            setBackgroundColor(surfaceBg)
+            isFillViewport = true
+        }
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(24), dp(20), dp(32))
+        }
+
+        // Заголовок + бейдж статуса оверлея
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(6))
+        }
+
+        val title = TextView(this).apply {
+            text = "Пиксельный Клодик"
+            textSize = 26f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(onSurface)
+        }
+
+        overlayStatusBadge = TextView(this).apply {
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+        }
+
+        headerRow.addView(title, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        headerRow.addView(overlayStatusBadge)
+
+        val subtitle = TextView(this).apply {
+            text = "Настрой внешний вид, RGB-цвет и проверь анимации прямо в предпросмотре."
+            textSize = 14f
+            setTextColor(onSurfaceVariant)
+            setPadding(0, 0, 0, dp(16))
+        }
+
+        // Карточка живого предпросмотра
+        val previewCard = MaterialCardView(this).apply {
+            radius = dp(24).toFloat()
+            cardElevation = 0f
+            strokeWidth = dp(1)
+            strokeColor = outlineVariant
+            setCardBackgroundColor(surfaceContainer)
+        }
+
+        val previewInner = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+
+        val previewTopRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val previewTitle = TextView(this).apply {
+            text = "Предпросмотр (нажми на Клодика)"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(onSurfaceVariant)
+        }
+
+        previewTopRow.addView(previewTitle, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+        val previewCanvasFrame = FrameLayout(this).apply {
+            val bg = GradientDrawable().apply {
+                cornerRadius = dp(16).toFloat()
+                setColor(surfaceContainerHigh)
+            }
+            background = bg
+        }
+
+        previewView = ClawdSpriteView(this).apply {
+            setPreviewMode(true)
+            applyConfig(
+                config.theme,
+                config.pixelSize,
+                config.selectedHat,
+                config.landingDurationMs,
+                config.jumpHeightMinPx,
+                config.jumpHeightMaxPx,
+                config.lookDirectionIntervalSec,
+                config.customColorHex
+            )
+            setOnClickListener {
+                if (!isJumpBusy()) {
+                    previewWalkMode = false
+                    setPetting(false)
+                    setFallingState(false)
+                    setWalking(false, true)
+                    startJumpAnimation()
+                    if (config.vibrationEnabled && config.vibTapMs > 0) {
+                        ClawdVibrator.vibrate(this@MainActivity, config.vibTapMs)
+                    }
+                    if (config.phrasesEnabled) {
+                        val phrase = PhraseRepository.pickRandom(this@MainActivity, PhraseRepository.ActionType.TAP, getCurrentPhrase())
+                        showPhrase(phrase, config.phraseShowDurationSec)
+                    }
+                }
+            }
+        }
+
+        previewCanvasFrame.addView(
+            previewView,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, dp(196))
+        )
+
+        val previewActionsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(0, dp(10), 0, 0)
+        }
+
+        fun createMiniChipButton(label: String, onClick: () -> Unit): MaterialButton {
+            return MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                text = label
+                textSize = 12f
+                cornerRadius = dp(14)
+                insetTop = 0
+                insetBottom = 0
+                minimumHeight = dp(36)
+                setTextColor(onSecondaryContainer)
+                backgroundTintList = ColorStateList.valueOf(secondaryContainer)
+                strokeWidth = 0
+                setOnClickListener { onClick() }
+            }
+        }
+
+        val testJumpBtn = createMiniChipButton("Прыжок") {
+            previewWalkMode = false
+            previewView.setPetting(false)
+            previewView.setFallingState(false)
+            previewView.setWalking(false, true)
+            previewView.startJumpAnimation()
+            if (config.phrasesEnabled) {
+                val phrase = PhraseRepository.pickRandom(this, PhraseRepository.ActionType.TAP, previewView.getCurrentPhrase())
+                previewView.showPhrase(phrase, config.phraseShowDurationSec)
+            }
+        }
+
+        val testPetBtn = createMiniChipButton("Погладить ♥") {
+            previewWalkMode = false
+            previewView.clearJumpState()
+            previewView.setFallingState(false)
+            previewView.setWalking(false, true)
+            previewView.setPetting(true, 1.3f)
+            previewView.spawnHeartBurst(3)
+            if (config.vibrationEnabled && config.vibPetMs > 0) {
+                ClawdVibrator.vibrate(this, config.vibPetMs)
+            }
+            if (config.phrasesEnabled) {
+                val phrase = PhraseRepository.pickRandom(this, PhraseRepository.ActionType.PET, previewView.getCurrentPhrase())
+                previewView.showPhrase(phrase, config.phraseShowDurationSec)
+            }
+            previewView.postDelayed({ previewView.setPetting(false) }, 1600L)
+        }
+
+        val testWalkBtn = createMiniChipButton("Ходьба") {
+            previewWalkMode = !previewWalkMode
+            previewView.setPetting(false)
+            previewView.setFallingState(false)
+            previewView.clearJumpState()
+            previewView.setWalking(previewWalkMode, true)
+        }
+
+        previewActionsRow.addView(testJumpBtn, LinearLayout.LayoutParams(0, dp(36), 1f).apply { marginEnd = dp(6) })
+        previewActionsRow.addView(testPetBtn, LinearLayout.LayoutParams(0, dp(36), 1.25f).apply { marginEnd = dp(6) })
+        previewActionsRow.addView(testWalkBtn, LinearLayout.LayoutParams(0, dp(36), 1f))
+
+        previewInner.addView(previewTopRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = dp(8)
+        })
+        previewInner.addView(previewCanvasFrame)
+        previewInner.addView(previewActionsRow)
+        previewCard.addView(previewInner)
+
+        // Отдельная менюшка поведения, вибрации и фраз
+        val behaviorMenuBtn = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+            text = "Поведение, вибрация и фразы ⚙"
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            cornerRadius = dp(20)
+            setTextColor(onSecondaryContainer)
+            backgroundTintList = ColorStateList.valueOf(secondaryContainer)
+            strokeWidth = 0
+            setOnClickListener {
+                startActivity(Intent(this@MainActivity, BehaviorConfigActivity::class.java))
+            }
+        }
+
+        // Карточка выбора раскраски + кастомный RGB-конструктор
+        val themeCardContainer = MaterialCardView(this).apply {
+            radius = dp(24).toFloat()
+            cardElevation = 0f
+            strokeWidth = dp(1)
+            strokeColor = outlineVariant
+            setCardBackgroundColor(surfaceContainer)
+        }
+
+        val themeSection = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(16), dp(16), dp(14))
+        }
+
+        val themeHeader = TextView(this).apply {
+            text = "Раскраска Клодика"
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(onSurface)
+            setPadding(0, 0, 0, dp(12))
+        }
+        themeSection.addView(themeHeader)
+
+        data class ThemeOption(val key: String, val label: String, val swatchHex: String)
+        val themes = listOf(
+            ThemeOption("terracotta", "Терракота", "#D97757"),
+            ThemeOption("periwinkle", "Лаванда", "#7C89D6"),
+            ThemeOption("mint", "Неон", "#34D399"),
+            ThemeOption("gold", "Монета", "#F59E0B"),
+            ThemeOption("sakura", "Сакура", "#F472B6"),
+            ThemeOption("ice", "Лёд", "#38BDF8"),
+            ThemeOption("grape", "Виноград", "#A78BFA"),
+            ThemeOption("crimson", "Рубин", "#EF4444"),
+            ThemeOption("onyx", "Уголь", "#475569")
+        )
+
+        val rgbPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                cornerRadius = dp(16).toFloat()
+                setColor(surfaceContainerHigh)
+            }
+            setPadding(dp(12), dp(12), dp(12), dp(10))
+        }
+
+        val initialCustomColor = ClawdBehaviorConfig(theme = "custom", customColorHex = config.customColorHex).resolveBodyColor()
+        var customR = Color.red(initialCustomColor)
+        var customG = Color.green(initialCustomColor)
+        var customB = Color.blue(initialCustomColor)
+
+        val rgbHeaderRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(6))
+        }
+
+        val customSwatch = View(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.rgb(customR, customG, customB))
+                setStroke(dp(1), outlineVariant)
+            }
+        }
+
+        val customTitle = TextView(this).apply {
+            text = String.format(Locale.US, "Свой RGB-цвет (%s)", config.customColorHex.uppercase(Locale.US))
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(onSurface)
+        }
+
+        rgbHeaderRow.addView(customSwatch, LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(8) })
+        rgbHeaderRow.addView(customTitle, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+        fun refreshThemeSelectionUI() {
+            for ((key, card) in themeCards) {
+                val isSelected = (key == config.theme)
+                card.strokeWidth = if (isSelected) dp(2) else dp(1)
+                card.strokeColor = if (isSelected) primaryColor else outlineVariant
+                card.setCardBackgroundColor(if (isSelected) secondaryContainer else surfaceContainerHigh)
+            }
+        }
+
+        themes.chunked(3).forEach { rowItems ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, 0, 0, dp(8))
+            }
+            rowItems.forEachIndexed { idx, item ->
+                val chipCard = MaterialCardView(this).apply {
+                    radius = dp(14).toFloat()
+                    cardElevation = 0f
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener {
+                        config = config.copy(theme = item.key)
+                        ClawdConfigStore.save(this@MainActivity, config)
+                        refreshThemeSelectionUI()
+                        previewView.applyConfig(
+                            config.theme,
+                            config.pixelSize,
+                            config.selectedHat,
+                            config.landingDurationMs,
+                            config.jumpHeightMinPx,
+                            config.jumpHeightMaxPx,
+                            config.lookDirectionIntervalSec,
+                            config.customColorHex
+                        )
+                        syncToRunningServiceIfActive()
+                    }
+                }
+
+                val chipInner = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(10), dp(10), dp(8), dp(10))
+                }
+
+                val dot = View(this).apply {
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(Color.parseColor(item.swatchHex))
+                    }
+                }
+
+                val labelView = TextView(this).apply {
+                    text = item.label
+                    textSize = 12f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(onSurface)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                }
+
+                chipInner.addView(dot, LinearLayout.LayoutParams(dp(14), dp(14)).apply { marginEnd = dp(7) })
+                chipInner.addView(labelView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                chipCard.addView(chipInner)
+
+                themeCards[item.key] = chipCard
+                row.addView(chipCard, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (idx < rowItems.size - 1) marginEnd = dp(8)
+                })
+            }
+            themeSection.addView(row)
+        }
+
+        // Карточка-чип выбора "Свой RGB"
+        val customThemeCard = MaterialCardView(this).apply {
+            radius = dp(14).toFloat()
+            cardElevation = 0f
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                val hex = String.format(Locale.US, "#%02X%02X%02X", customR, customG, customB)
+                config = config.copy(theme = "custom", customColorHex = hex)
+                ClawdConfigStore.save(this@MainActivity, config)
+                refreshThemeSelectionUI()
+                previewView.applyConfig(
+                    config.theme,
+                    config.pixelSize,
+                    config.selectedHat,
+                    config.landingDurationMs,
+                    config.jumpHeightMinPx,
+                    config.jumpHeightMaxPx,
+                    config.lookDirectionIntervalSec,
+                    config.customColorHex
+                )
+                syncToRunningServiceIfActive()
+            }
+        }
+        themeCards["custom"] = customThemeCard
+
+        fun applyCustomRgbChange() {
+            val hex = String.format(Locale.US, "#%02X%02X%02X", customR, customG, customB)
+            customTitle.text = String.format(Locale.US, "Свой RGB-цвет (%s)", hex)
+            customSwatch.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.rgb(customR, customG, customB))
+                setStroke(dp(1), outlineVariant)
+            }
+            config = config.copy(theme = "custom", customColorHex = hex)
+            ClawdConfigStore.save(this@MainActivity, config)
+            refreshThemeSelectionUI()
+            previewView.applyConfig(
+                config.theme,
+                config.pixelSize,
+                config.selectedHat,
+                config.landingDurationMs,
+                config.jumpHeightMinPx,
+                config.jumpHeightMaxPx,
+                config.lookDirectionIntervalSec,
+                config.customColorHex
+            )
+            syncToRunningServiceIfActive()
+        }
+
+        fun createChannelRow(channelLabel: String, channelColor: Int, initialVal: Int, onChanged: (Int) -> Unit): LinearLayout {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val lbl = TextView(this).apply {
+                text = "$channelLabel: $initialVal"
+                textSize = 12f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(onSurface)
+                minWidth = dp(58)
+            }
+            val slider = Slider(this).apply {
+                valueFrom = 0f
+                valueTo = 255f
+                stepSize = 1f
+                value = initialVal.toFloat().coerceIn(0f, 255f)
+                thumbTintList = ColorStateList.valueOf(channelColor)
+                trackActiveTintList = ColorStateList.valueOf(channelColor)
+                trackInactiveTintList = ColorStateList.valueOf(surfaceContainer)
+                addOnChangeListener { _, v, _ ->
+                    val iv = v.toInt()
+                    lbl.text = "$channelLabel: $iv"
+                    onChanged(iv)
+                }
+            }
+            row.addView(lbl)
+            row.addView(slider, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            return row
+        }
+
+        rgbPanel.addView(rgbHeaderRow)
+        rgbPanel.addView(createChannelRow("R", Color.parseColor("#EF4444"), customR) { r ->
+            customR = r
+            applyCustomRgbChange()
+        })
+        rgbPanel.addView(createChannelRow("G", Color.parseColor("#10B981"), customG) { g ->
+            customG = g
+            applyCustomRgbChange()
+        })
+        rgbPanel.addView(createChannelRow("B", Color.parseColor("#3B82F6"), customB) { b ->
+            customB = b
+            applyCustomRgbChange()
+        })
+
+        customThemeCard.addView(rgbPanel)
+        themeSection.addView(customThemeCard, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(2)
+        })
+
+        refreshThemeSelectionUI()
+        themeCardContainer.addView(themeSection)
+
+        // Карточка параметров (Размер, Гравитация, Шапочка)
+        val paramsCard = MaterialCardView(this).apply {
+            radius = dp(24).toFloat()
+            cardElevation = 0f
+            strokeWidth = dp(1)
+            strokeColor = outlineVariant
+            setCardBackgroundColor(surfaceContainer)
+        }
+
+        val paramsSection = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+        }
+
+        val sizeLabel = TextView(this).apply {
+            text = "Размер пикселя: ${config.pixelSize}px"
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(onSurface)
+        }
+
+        val sizeSlider = Slider(this).apply {
+            valueFrom = 6f
+            valueTo = 22f
+            stepSize = 1f
+            value = config.pixelSize.toFloat().coerceIn(6f, 22f)
+            thumbTintList = ColorStateList.valueOf(primaryColor)
+            trackActiveTintList = ColorStateList.valueOf(primaryColor)
+            trackInactiveTintList = ColorStateList.valueOf(surfaceContainerHigh)
+            addOnChangeListener { _, v, _ ->
+                config = config.copy(pixelSize = v.toInt())
+                ClawdConfigStore.save(this@MainActivity, config)
+                sizeLabel.text = "Размер пикселя: ${config.pixelSize}px"
+                previewView.applyConfig(
+                    config.theme,
+                    config.pixelSize,
+                    config.selectedHat,
+                    config.landingDurationMs,
+                    config.jumpHeightMinPx,
+                    config.jumpHeightMaxPx,
+                    config.lookDirectionIntervalSec,
+                    config.customColorHex
+                )
+                syncToRunningServiceIfActive()
+            }
+        }
+
+        val gravityLabel = TextView(this).apply {
+            text = "Гравитация: ${config.gravity.toInt()}"
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(onSurface)
+            setPadding(0, dp(10), 0, 0)
+        }
+
+        val gravitySlider = Slider(this).apply {
+            valueFrom = 800f
+            valueTo = 3000f
+            stepSize = 100f
+            value = config.gravity.coerceIn(800f, 3000f)
+            thumbTintList = ColorStateList.valueOf(primaryColor)
+            trackActiveTintList = ColorStateList.valueOf(primaryColor)
+            trackInactiveTintList = ColorStateList.valueOf(surfaceContainerHigh)
+            addOnChangeListener { _, v, _ ->
+                config = config.copy(gravity = v)
+                ClawdConfigStore.save(this@MainActivity, config)
+                gravityLabel.text = "Гравитация: ${config.gravity.toInt()}"
+                syncToRunningServiceIfActive()
+            }
+        }
+
+        val hatHeaderRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(12), 0, dp(8))
+        }
+
+        val hatText = TextView(this).apply {
+            text = "Шапочка Клодика"
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(onSurface)
+        }
+
+        val availableHats = HatRepository.listAvailableHats(this)
+        val hatHint = TextView(this).apply {
+            text = if (availableHats.isEmpty()) "нет файлов" else "${availableHats.size} шт."
+            textSize = 12f
+            setTextColor(onSurfaceVariant)
+        }
+
+        hatHeaderRow.addView(hatText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        hatHeaderRow.addView(hatHint)
+
+        val hatScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+        }
+
+        val hatListRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val hatCards = LinkedHashMap<String, MaterialCardView>()
+
+        fun refreshHatSelectionUI() {
+            for ((fileKey, card) in hatCards) {
+                val isSelected = fileKey.equals(config.selectedHat, ignoreCase = true)
+                card.strokeWidth = if (isSelected) dp(2) else dp(1)
+                card.strokeColor = if (isSelected) primaryColor else outlineVariant
+                card.setCardBackgroundColor(if (isSelected) secondaryContainer else surfaceContainerHigh)
+            }
+        }
+
+        fun selectHat(fileName: String) {
+            config = config.copy(selectedHat = fileName)
+            ClawdConfigStore.save(this@MainActivity, config)
+            refreshHatSelectionUI()
+            previewView.applyConfig(
+                config.theme,
+                config.pixelSize,
+                config.selectedHat,
+                config.landingDurationMs,
+                config.jumpHeightMinPx,
+                config.jumpHeightMaxPx,
+                config.lookDirectionIntervalSec,
+                config.customColorHex
+            )
+            syncToRunningServiceIfActive()
+        }
+
+        fun createHatChip(fileKey: String, label: String, iconBmp: android.graphics.Bitmap?): MaterialCardView {
+            val card = MaterialCardView(this).apply {
+                radius = dp(14).toFloat()
+                cardElevation = 0f
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { selectHat(fileKey) }
+            }
+            val inner = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+                minimumWidth = dp(76)
+            }
+            val iconBox = FrameLayout(this)
+            if (iconBmp != null) {
+                val iv = ImageView(this).apply {
+                    setImageBitmap(iconBmp)
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                }
+                iconBox.addView(iv, FrameLayout.LayoutParams(dp(34), dp(24), Gravity.CENTER))
+            } else {
+                val noneTv = TextView(this).apply {
+                    text = "✕"
+                    textSize = 15f
+                    typeface = Typeface.DEFAULT_BOLD
+                    gravity = Gravity.CENTER
+                    setTextColor(onSurfaceVariant)
+                }
+                iconBox.addView(noneTv, FrameLayout.LayoutParams(dp(34), dp(24), Gravity.CENTER))
+            }
+            val lbl = TextView(this).apply {
+                text = label
+                textSize = 11f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(onSurface)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                gravity = Gravity.CENTER
+                setPadding(0, dp(4), 0, 0)
+            }
+            inner.addView(iconBox)
+            inner.addView(lbl)
+            card.addView(inner)
+            hatCards[fileKey] = card
+            return card
+        }
+
+        // Вариант «Без шапки»
+        hatListRow.addView(
+            createHatChip("", "Без шапки", null),
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                if (availableHats.isNotEmpty()) marginEnd = dp(8)
+            }
+        )
+
+        // Все доступные шапочки из sprites/items/ (кроме heart.png и love.png)
+        availableHats.forEachIndexed { index, item ->
+            hatListRow.addView(
+                createHatChip(item.fileName, item.displayName, item.previewBitmap),
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    if (index < availableHats.size - 1) marginEnd = dp(8)
+                }
+            )
+        }
+
+        refreshHatSelectionUI()
+        hatScroll.addView(hatListRow)
+
+        paramsSection.addView(sizeLabel)
+        paramsSection.addView(sizeSlider)
+        paramsSection.addView(gravityLabel)
+        paramsSection.addView(gravitySlider)
+        paramsSection.addView(hatHeaderRow)
+        paramsSection.addView(hatScroll)
+        paramsCard.addView(paramsSection)
+
+        // Карточка Спецвозможностей (зрение для меню)
+        val accCard = MaterialCardView(this).apply {
+            radius = dp(24).toFloat()
+            cardElevation = 0f
+            strokeWidth = dp(1)
+            strokeColor = outlineVariant
+            setCardBackgroundColor(surfaceContainer)
+        }
+
+        val accSection = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+
+        accessibilityStatus = TextView(this).apply {
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, 0, 0, dp(10))
+        }
+
+        val accBtn = MaterialButton(this).apply {
+            text = "Настроить зрение для меню"
+            textSize = 14f
+            cornerRadius = dp(16)
+            setTextColor(onSecondaryContainer)
+            backgroundTintList = ColorStateList.valueOf(secondaryContainer)
+            setOnClickListener {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                Toast.makeText(
+                    this@MainActivity,
+                    "Включи «Пиксельный Клодик» в списке сервисов",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+
+        accSection.addView(accessibilityStatus)
+        accSection.addView(accBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(48)))
+        accCard.addView(accSection)
+
+        val startBtn = MaterialButton(this).apply {
+            text = "Применить и запустить поверх окон"
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            cornerRadius = dp(20)
+            setTextColor(onPrimaryColor)
+            backgroundTintList = ColorStateList.valueOf(primaryColor)
+            setOnClickListener {
+                if (!Settings.canDrawOverlays(this@MainActivity)) {
+                    val intent = Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:$packageName")
+                    )
+                    startActivity(intent)
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Разреши показ поверх других окон и нажми снова",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } else {
+                    startOrUpdateOverlayService()
+                    ClawdTileService.requestTileRefresh(this@MainActivity)
+                    refreshOverlayStatus()
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Клодик запущен и обновлён!",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+
+        val stopBtn = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+            text = "Убрать Клодика с экрана"
+            textSize = 14f
+            cornerRadius = dp(20)
+            setTextColor(onSurfaceVariant)
+            strokeColor = ColorStateList.valueOf(outlineVariant)
+            strokeWidth = dp(1)
+            setOnClickListener {
+                stopService(Intent(this@MainActivity, ClawdOverlayService::class.java))
+                ClawdTileService.requestTileRefresh(this@MainActivity)
+                overlayStatusBadge.postDelayed({ refreshOverlayStatus() }, 150L)
+                Toast.makeText(this@MainActivity, "Оверлей остановлен", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        val cardSpacing = dp(14)
+        root.addView(headerRow)
+        root.addView(subtitle)
+        root.addView(previewCard, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = dp(12)
+        })
+        root.addView(behaviorMenuBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(50)).apply {
+            bottomMargin = cardSpacing
+        })
+        root.addView(themeCardContainer, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = cardSpacing
+        })
+        root.addView(paramsCard, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = cardSpacing
+        })
+        root.addView(accCard, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = dp(18)
+        })
+        root.addView(startBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(54)).apply {
+            bottomMargin = dp(10)
+        })
+        root.addView(stopBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(48)))
+
+        scroll.addView(root)
+        setContentView(scroll)
+        refreshAccessibilityStatus()
+        refreshOverlayStatus()
+    }
+
+    private fun startOrUpdateOverlayService() {
+        ClawdConfigStore.save(this, config)
+        val svc = Intent(this, ClawdOverlayService::class.java).apply {
+            putExtra("theme", config.theme)
+            putExtra("customColorHex", config.customColorHex)
+            putExtra("pixelSize", config.pixelSize)
+            putExtra("gravity", config.gravity)
+            putExtra("selectedHat", config.selectedHat)
+            putExtra("landingDurationMs", config.landingDurationMs)
+            putExtra("jumpHeightMinPx", config.jumpHeightMinPx)
+            putExtra("jumpHeightMaxPx", config.jumpHeightMaxPx)
+            putExtra("lookDirectionIntervalSec", config.lookDirectionIntervalSec)
+            putExtra("walkSwitchIntervalSec", config.walkSwitchIntervalSec)
+            putExtra("walkSpeedPx", config.walkSpeedPx)
+            putExtra("autoJumpIntervalSec", config.autoJumpIntervalSec)
+            putExtra("phrasesEnabled", config.phrasesEnabled)
+            putExtra("idlePhraseIntervalSec", config.idlePhraseIntervalSec)
+            putExtra("phraseShowDurationSec", config.phraseShowDurationSec)
+            putExtra("vibrationEnabled", config.vibrationEnabled)
+            putExtra("vibTapMs", config.vibTapMs)
+            putExtra("vibBounceMs", config.vibBounceMs)
+            putExtra("vibPetMs", config.vibPetMs)
+            putExtra("newPhysicsEnabled", config.newPhysicsEnabled)
+            putExtra("noclipSpeedThreshold", config.noclipSpeedThreshold)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(svc)
+        } else {
+            startService(svc)
+        }
+    }
+
+    private fun syncToRunningServiceIfActive() {
+        if (isOverlayServiceRunning()) {
+            startOrUpdateOverlayService()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun isOverlayServiceRunning(): Boolean {
+        val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return false
+        return am.getRunningServices(Int.MAX_VALUE).any {
+            it.service.className == ClawdOverlayService::class.java.name
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        config = ClawdConfigStore.load(this)
+        if (::previewView.isInitialized) {
+            previewView.applyConfig(
+                config.theme,
+                config.pixelSize,
+                config.selectedHat,
+                config.landingDurationMs,
+                config.jumpHeightMinPx,
+                config.jumpHeightMaxPx,
+                config.lookDirectionIntervalSec,
+                config.customColorHex
+            )
+        }
+        refreshAccessibilityStatus()
+        refreshOverlayStatus()
+        lastPreviewMs = 0L
+        previewHandler.post(previewTick)
+    }
+
+    override fun onPause() {
+        previewHandler.removeCallbacks(previewTick)
+        super.onPause()
+    }
+
+    private fun refreshOverlayStatus() {
+        val active = isOverlayServiceRunning()
+        val bg = GradientDrawable().apply {
+            cornerRadius = dp(12).toFloat()
+            setColor(
+                if (active) monetColor(com.google.android.material.R.attr.colorTertiaryContainer, "#1E3A2F")
+                else monetColor(com.google.android.material.R.attr.colorSurfaceContainerHigh, "#282A34")
+            )
+        }
+        overlayStatusBadge.background = bg
+        if (active) {
+            overlayStatusBadge.text = "● Активен"
+            overlayStatusBadge.setTextColor(monetColor(com.google.android.material.R.attr.colorOnTertiaryContainer, "#6EE7B7"))
+        } else {
+            overlayStatusBadge.text = "○ Выключен"
+            overlayStatusBadge.setTextColor(monetColor(com.google.android.material.R.attr.colorOnSurfaceVariant, "#94A3B8"))
+        }
+    }
+
+    private fun refreshAccessibilityStatus() {
+        val enabled = isAccessibilityServiceEnabled()
+        if (enabled) {
+            accessibilityStatus.text = "Зрение для меню и сообщений: ВКЛЮЧЕНО"
+            accessibilityStatus.setTextColor(monetColor(com.google.android.material.R.attr.colorTertiary, "#6EE7B7"))
+        } else {
+            accessibilityStatus.text = "Зрение для меню и сообщений: ВЫКЛЮЧЕНО"
+            accessibilityStatus.setTextColor(monetColor(com.google.android.material.R.attr.colorError, "#FBBF24"))
+        }
+    }
+
+    private fun isAccessibilityServiceEnabled(): Boolean {
+        val expected = ComponentName(this, ClawdAccessibilityService::class.java).flattenToString()
+        val enabledServices = Settings.Secure.getString(
+            contentResolver,
+            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+        ) ?: return false
+        val splitter = TextUtils.SimpleStringSplitter(':')
+        splitter.setString(enabledServices)
+        while (splitter.hasNext()) {
+            if (splitter.next().equals(expected, ignoreCase = true)) {
+                return true
+            }
+        }
+        return false
+    }
+}
