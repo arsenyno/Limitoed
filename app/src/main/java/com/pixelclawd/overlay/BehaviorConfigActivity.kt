@@ -685,10 +685,9 @@ class BehaviorConfigActivity : AppCompatActivity() {
                 headRow.addView(nameTv, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
                 headRow.addView(testBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(30)))
 
-                val previewLines = items.take(3).joinToString("
-") { "• $it" } +
-                    if (items.size > 3) "
-… и ещё ${items.size - 3}" else ""
+                val previewLines = items.take(3).joinToString(separator = "\n") { "• $it" } +
+                        if (items.size > 3) "\n• и ещё ${items.size - 3}" else ""
+
 
                 val listTv = TextView(this).apply {
                     text = previewLines
