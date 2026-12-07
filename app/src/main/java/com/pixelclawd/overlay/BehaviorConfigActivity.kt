@@ -25,6 +25,18 @@ import com.google.android.material.slider.RangeSlider
 import com.google.android.material.slider.Slider
 import java.util.Locale
 
+/**
+ * [AI / DEV ARCHITECTURE NOTE — BehaviorConfigActivity.kt]
+ * Экран детальной настройки поведения, физики, границ экрана, злости, клавиатуры, виброотклика и пулов фраз.
+ *
+ * ВАЖНО ДЛЯ БУДУЩИХ РАЗРАБОТЧИКОВ И НЕЙРОСЕТЕЙ:
+ * - Все изменения сохраняются мгновенно через [saveAndSync], который записывает конфиг в [ClawdConfigStore]
+ *   и отправляет Intent в работающий [ClawdOverlayService].
+ * - Карточка границ и реакций содержит настройки:
+ *   1. `angerEnabled` — включение/выключение злости при частых тапах;
+ *   2. `avoidKeyboardEnabled` — запрет нахождения в зоне открытой клавиатуры;
+ *   3. `bottomFloorMarginPx` — нижняя граница экрана (0 px = сидит прямо на самом нижнем крае дисплея).
+ */
 class BehaviorConfigActivity : AppCompatActivity() {
 
     private lateinit var config: ClawdBehaviorConfig
@@ -101,11 +113,131 @@ class BehaviorConfigActivity : AppCompatActivity() {
         topBar.addView(title, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
         val subtitle = TextView(this).apply {
-            text = "Настройка физики, таймингов анимаций, длительности виброотклика и реплик."
+            text = "Настройка физики, границ экрана, злости, таймингов анимаций и виброотклика."
             textSize = 14f
             setTextColor(onSurfaceVariant)
             setPadding(0, 0, 0, dp(16))
         }
+
+        // Карточка: Границы экрана, клавиатура и злость
+        val rulesCard = MaterialCardView(this).apply {
+            radius = dp(24).toFloat()
+            cardElevation = 0f
+            strokeWidth = dp(1)
+            strokeColor = outlineVariant
+            setCardBackgroundColor(surfaceContainer)
+        }
+
+        val rulesInner = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+        }
+
+        val rulesHeader = TextView(this).apply {
+            text = "Границы и реакции"
+            textSize = 16f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(onSurface)
+            setPadding(0, 0, 0, dp(8))
+        }
+
+        // Переключатель злости
+        val angerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(4), 0, 0)
+        }
+        val angerTitle = TextView(this).apply {
+            text = "Злость от частых нажатий"
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(onSurface)
+        }
+        val angerSwitch = MaterialSwitch(this).apply {
+            isChecked = config.angerEnabled
+            setOnCheckedChangeListener { _, checked ->
+                config = config.copy(angerEnabled = checked)
+                saveAndSync()
+            }
+        }
+        angerRow.addView(angerTitle, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        angerRow.addView(angerSwitch)
+
+        val angerDesc = TextView(this).apply {
+            text = "Если часто тыкать Клодика без высокого прыжка, после 5-го нажатия он разозлится."
+            textSize = 12f
+            setTextColor(onSurfaceVariant)
+            setPadding(0, dp(2), 0, dp(10))
+        }
+
+        // Переключатель запрета зоны клавиатуры
+        val kbRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(4), 0, 0)
+        }
+        val kbTitle = TextView(this).apply {
+            text = "Не заходить в зону клавиатуры"
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(onSurface)
+        }
+        val kbSwitch = MaterialSwitch(this).apply {
+            isChecked = config.avoidKeyboardEnabled
+            setOnCheckedChangeListener { _, checked ->
+                config = config.copy(avoidKeyboardEnabled = checked)
+                saveAndSync()
+            }
+        }
+        kbRow.addView(kbTitle, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        kbRow.addView(kbSwitch)
+
+        val kbDesc = TextView(this).apply {
+            text = "Когда открыта клавиатура, Клодик остаётся выше неё и не падает на клавиши во время набора текста."
+            textSize = 12f
+            setTextColor(onSurfaceVariant)
+            setPadding(0, dp(2), 0, dp(10))
+        }
+
+        // Ползунок нижней границы экрана
+        val floorMarginLabel = TextView(this).apply {
+            text = "Отступ от нижней грани экрана: ${config.bottomFloorMarginPx} пикс."
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(onSurface)
+            setPadding(0, dp(4), 0, 0)
+        }
+
+        val floorMarginHint = TextView(this).apply {
+            text = "0 пикс. — Клодик сидит прямо на самой нижней грани экрана."
+            textSize = 12f
+            setTextColor(onSurfaceVariant)
+        }
+
+        val floorMarginSlider = Slider(this).apply {
+            valueFrom = 0f
+            valueTo = 200f
+            stepSize = 4f
+            value = config.bottomFloorMarginPx.toFloat().coerceIn(0f, 200f)
+            thumbTintList = ColorStateList.valueOf(primaryColor)
+            trackActiveTintList = ColorStateList.valueOf(primaryColor)
+            trackInactiveTintList = ColorStateList.valueOf(surfaceContainerHigh)
+            addOnChangeListener { _, v, _ ->
+                config = config.copy(bottomFloorMarginPx = v.toInt())
+                floorMarginLabel.text = "Отступ от нижней грани экрана: ${config.bottomFloorMarginPx} пикс."
+                saveAndSync()
+            }
+        }
+
+        rulesInner.addView(rulesHeader)
+        rulesInner.addView(angerRow)
+        rulesInner.addView(angerDesc)
+        rulesInner.addView(kbRow)
+        rulesInner.addView(kbDesc)
+        rulesInner.addView(floorMarginLabel)
+        rulesInner.addView(floorMarginHint)
+        rulesInner.addView(floorMarginSlider)
+        rulesCard.addView(rulesInner)
 
         // Карточка: Новая физика (без лимита скорости + пролёт сквозь объекты)
         val physicsCard = MaterialCardView(this).apply {
@@ -626,7 +758,7 @@ class BehaviorConfigActivity : AppCompatActivity() {
         }
 
         val poolsDesc = TextView(this).apply {
-            text = "Положи файлы idle.txt, grab.txt, tap.txt и pet.txt в папку phrases/ рядом с проектом (по одной фразе на строку). Если файлов нет — используются встроенные."
+            text = "Положи файлы idle.txt, grab.txt, tap.txt, pet.txt и angry.txt в папку phrases/ рядом с проектом (по одной фразе на строку). Если файлов нет — используются встроенные."
             textSize = 12f
             setTextColor(onSurfaceVariant)
             setPadding(0, dp(4), 0, dp(12))
@@ -686,8 +818,7 @@ class BehaviorConfigActivity : AppCompatActivity() {
                 headRow.addView(testBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(30)))
 
                 val previewLines = items.take(3).joinToString(separator = "\n") { "• $it" } +
-                        if (items.size > 3) "\n• и ещё ${items.size - 3}" else ""
-
+                        if (items.size > 3) "• и ещё ${items.size - 3}" else ""
 
                 val listTv = TextView(this).apply {
                     text = previewLines
@@ -708,6 +839,9 @@ class BehaviorConfigActivity : AppCompatActivity() {
         val cardSpacing = dp(14)
         root.addView(topBar)
         root.addView(subtitle)
+        root.addView(rulesCard, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = cardSpacing
+        })
         root.addView(physicsCard, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = cardSpacing
         })
@@ -742,6 +876,7 @@ class BehaviorConfigActivity : AppCompatActivity() {
                 putExtra("walkSwitchIntervalSec", config.walkSwitchIntervalSec)
                 putExtra("walkSpeedPx", config.walkSpeedPx)
                 putExtra("autoJumpIntervalSec", config.autoJumpIntervalSec)
+                putExtra("petDelayMs", config.petDelayMs)
                 putExtra("phrasesEnabled", config.phrasesEnabled)
                 putExtra("idlePhraseIntervalSec", config.idlePhraseIntervalSec)
                 putExtra("phraseShowDurationSec", config.phraseShowDurationSec)
@@ -751,6 +886,9 @@ class BehaviorConfigActivity : AppCompatActivity() {
                 putExtra("vibPetMs", config.vibPetMs)
                 putExtra("newPhysicsEnabled", config.newPhysicsEnabled)
                 putExtra("noclipSpeedThreshold", config.noclipSpeedThreshold)
+                putExtra("angerEnabled", config.angerEnabled)
+                putExtra("avoidKeyboardEnabled", config.avoidKeyboardEnabled)
+                putExtra("bottomFloorMarginPx", config.bottomFloorMarginPx)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 startForegroundService(svc)

@@ -6,7 +6,9 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.PixelFormat
+import android.graphics.Point
 import android.graphics.Rect
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -16,6 +18,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.MotionEvent
@@ -26,12 +29,35 @@ import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.random.Random
 
+/**
+ * [AI / DEV ARCHITECTURE NOTE — ClawdOverlayService.kt]
+ * Главный Foreground-сервис оверлея. Управляет двумя окнами WindowManager:
+ * 1. [clawdView] — полноэкранный прозрачный слой отрисовки (FLAG_NOT_TOUCHABLE | FLAG_LAYOUT_NO_LIMITS).
+ * 2. [touchView] — компактное интерактивное окно размером со спрайт Клодика, перехватывающее тапы,
+ *    удержание (приплющивание -> поглаживание) и перетаскивание/бросок.
+ *
+ * КЛЮЧЕВЫЕ МЕХАНИЗМЫ И ОСОБЕННОСТИ РЕАЛИЗАЦИИ:
+ * - Реальные размеры экрана ([updateScreenDimensions]): используются `currentWindowMetrics` (API 30+) или
+ *   `defaultDisplay.getRealMetrics`, а также обрабатывается [onConfigurationChanged] и смена ориентации
+ *   прямо в игровом цикле [tick], чтобы при открытии горизонтальных приложений Клодик не улетал за экран.
+ * - Нижняя граница пола (`floorY`): вычисляется от реального низа экрана (`screenH - feetOffset - config.bottomFloorMarginPx`),
+ *   что позволяет Клодику сидеть прямо на самой нижней грани дисплея (при отступе 0).
+ * - Защита от выключенного экрана и карманной тряски ([onSensorChanged]): проверяется `powerManager.isInteractive`,
+ *   а также сбрасывается дельта акселерометра после долгого простоя, чтобы телефон не вибрировал в кармане.
+ * - Зона клавиатуры ([getEffectiveFloorY] и фильтрация платформ): если `config.avoidKeyboardEnabled == true`
+ *   и `PlatformRegistry.isKeyboardVisible == true`, пол поднимается выше клавиатуры (оценивается по нижним
+ *   платформам/окнам или ~42% высоты экрана), а платформы внутри зоны клавиатуры игнорируются.
+ * - Злость и приплющивание: при `ACTION_DOWN` включается `setTouchSquash(true)` (кадр `jump_front/9.png`);
+ *   при начале движения (`isDragging`) или поглаживания (`isPetting`) приплющивание снимается. Счётчик
+ *   `consecutiveLowTapCount` сбрасывается при срабатывании злости или высоком прыжке.
+ */
 class ClawdOverlayService : Service(), SensorEventListener {
 
     private lateinit var windowManager: WindowManager
     private lateinit var clawdView: ClawdSpriteView
     private lateinit var touchView: View
     private lateinit var touchParams: WindowManager.LayoutParams
+    private var powerManager: PowerManager? = null
     private val handler = Handler(Looper.getMainLooper())
 
     private var sensorManager: SensorManager? = null
@@ -39,6 +65,8 @@ class ClawdOverlayService : Service(), SensorEventListener {
     private var lastAccelX = 0f
     private var lastAccelY = 0f
     private var lastAccelZ = 0f
+    private var hasAccelBaseline = false
+    private var lastAccelEventMs = 0L
     private var lastShakeTimeMs = 0L
 
     private var screenW = 1080
@@ -95,6 +123,7 @@ class ClawdOverlayService : Service(), SensorEventListener {
             consecutiveLowTapCount = 0
             petHeartAccum = 0.65f
             petVibAccum = 0.65f
+            clawdView.setTouchSquash(false)
             clawdView.setPetting(true, 1.0f)
             clawdView.spawnHeartBurst(2)
             triggerHaptic(config.vibPetMs)
@@ -106,6 +135,9 @@ class ClawdOverlayService : Service(), SensorEventListener {
             val now = SystemClock.uptimeMillis()
             val dt = if (lastFrameMs == 0L) 0.016f else ((now - lastFrameMs) / 1000f).coerceIn(0.004f, 0.05f)
             lastFrameMs = now
+
+            // Отслеживаем поворот экрана (в т.ч. когда горизонтальное приложение меняет ориентацию)
+            updateScreenDimensions(clampPosition = true)
 
             if (climbGraceTimer > 0f) {
                 climbGraceTimer -= dt
@@ -150,28 +182,104 @@ class ClawdOverlayService : Service(), SensorEventListener {
         }
     }
 
+    /**
+     * Обновляет реальные размеры экрана (с учётом поворота в ландшафт и системных панелей).
+     * При смене размеров или ориентации удерживает Клодика внутри видимых границ экрана.
+     */
+    private fun updateScreenDimensions(clampPosition: Boolean) {
+        if (!::windowManager.isInitialized) return
+        val newW: Int
+        val newH: Int
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bounds = windowManager.currentWindowMetrics.bounds
+            newW = bounds.width()
+            newH = bounds.height()
+        } else {
+            val size = Point()
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay?.getRealSize(size)
+            if (size.x > 0 && size.y > 0) {
+                newW = size.x
+                newH = size.y
+            } else {
+                val dm = resources.displayMetrics
+                newW = dm.widthPixels
+                newH = dm.heightPixels
+            }
+        }
+
+        if (newW > 0 && newH > 0 && (newW != screenW || newH != screenH)) {
+            screenW = newW
+            screenH = newH
+            PlatformRegistry.screenWidth = screenW
+            PlatformRegistry.screenHeight = screenH
+
+            if (clampPosition && ::clawdView.isInitialized) {
+                val bodyW = clawdView.bodyWidth()
+                val feetOffset = clawdView.feetOffsetFromTop()
+                val minX = 4f
+                val maxX = (screenW - bodyW - 4f).coerceAtLeast(minX)
+                val maxY = (screenH - feetOffset - config.bottomFloorMarginPx).coerceAtLeast(40f)
+                posX = posX.coerceIn(minX, maxX)
+                posY = posY.coerceIn(40f, maxY)
+                currentPlatform = null
+                pendingClimbPlatform = null
+                pendingClimbTargetPosY = null
+                lastTouchSyncX = -9999
+                lastTouchSyncY = -9999
+            }
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        updateScreenDimensions(clampPosition = true)
+    }
+
     private fun triggerHaptic(durationMs: Int) {
+        // Не вибрируем, если экран выключен или виброотклик отключён в настройках
         if (!config.vibrationEnabled || durationMs <= 0) return
+        if (powerManager?.isInteractive == false) return
         ClawdVibrator.vibrate(this, durationMs)
     }
 
     override fun onSensorChanged(event: SensorEvent?) {
         if (event == null || event.sensor.type != Sensor.TYPE_ACCELEROMETER) return
+
+        // Игнорируем тряску, когда экран телефона выключен (защита от вибрации и подпрыгиваний в кармане)
+        if (powerManager?.isInteractive == false) {
+            hasAccelBaseline = false
+            return
+        }
+
         val x = event.values[0]
         val y = event.values[1]
         val z = event.values[2]
-
         val now = SystemClock.uptimeMillis()
-        if (now - lastShakeTimeMs > 600) {
+
+        // Если давно не было замеров (например, после разблокировки экрана), обновляем базовую точку без рывка
+        if (!hasAccelBaseline || now - lastAccelEventMs > 400L) {
+            lastAccelX = x
+            lastAccelY = y
+            lastAccelZ = z
+            lastAccelEventMs = now
+            hasAccelBaseline = true
+            return
+        }
+        lastAccelEventMs = now
+
+        if (now - lastShakeTimeMs > 650L) {
             val deltaX = x - lastAccelX
             val deltaY = y - lastAccelY
             val deltaZ = z - lastAccelZ
             val speed = hypot(hypot(deltaX, deltaY), deltaZ)
 
-            if (speed > 13.5f) {
+            // Порог тряски повышен до 19.5f, чтобы обычная ходьба с телефоном не подбрасывала Клодика
+            if (speed > 19.5f) {
                 lastShakeTimeMs = now
                 handler.removeCallbacks(startPettingRunnable)
                 isPetting = false
+                clawdView.setTouchSquash(false)
                 clawdView.setPetting(false)
 
                 val launchVx = if (config.newPhysicsEnabled) {
@@ -216,7 +324,7 @@ class ClawdOverlayService : Service(), SensorEventListener {
     private fun syncTouchTarget() {
         val targetX = (posX - canvasLoc[0]).toInt()
         val targetY = (posY - canvasLoc[1]).toInt()
-        if (abs(targetX - lastTouchSyncX) >= 6 || abs(targetY - lastTouchSyncY) >= 6) {
+        if (abs(targetX - lastTouchSyncX) >= 4 || abs(targetY - lastTouchSyncY) >= 4) {
             lastTouchSyncX = targetX
             lastTouchSyncY = targetY
             touchParams.x = targetX
@@ -228,10 +336,25 @@ class ClawdOverlayService : Service(), SensorEventListener {
         }
     }
 
+    /**
+     * Возвращает Y-координату верхней границы клавиатуры (если включён запрет зоны клавиатуры и она открыта).
+     */
+    private fun getKeyboardSafeCeilingY(): Float? {
+        if (!config.avoidKeyboardEnabled || !PlatformRegistry.isKeyboardVisible) return null
+        // Стандартная высота клавиатуры ~40-44% высоты экрана; если внизу экрана есть платформы приложения,
+        // берём самую нижнюю из них в районе середины экрана как границу над клавиатурой.
+        val defaultKbTop = screenH * 0.56f
+        val appBottomPlat = PlatformRegistry.platforms
+            .filter { it.bottom in (screenH * 0.42f).toInt()..(screenH * 0.68f).toInt() && it.width() >= screenW * 0.5f }
+            .maxByOrNull { it.bottom }
+        return appBottomPlat?.bottom?.toFloat() ?: defaultKbTop
+    }
+
     private fun findReachablePlatformDirectlyAbove(): Rect? {
         val platforms = PlatformRegistry.platforms
         if (platforms.isEmpty()) return null
 
+        val kbTopY = getKeyboardSafeCeilingY()
         val feetOffset = clawdView.feetOffsetFromTop()
         val bodyW = clawdView.bodyWidth()
         val bodyCenterX = posX + clawdView.bodyLeftOffset() + bodyW / 2f
@@ -244,6 +367,7 @@ class ClawdOverlayService : Service(), SensorEventListener {
         var bestDelta = Float.MAX_VALUE
 
         for (rect in platforms) {
+            if (kbTopY != null && rect.top >= kbTopY - 4f) continue
             if (bodyCenterX < rect.left + 6f || bodyCenterX > rect.right - 6f) continue
             val cur = currentPlatform
             if (cur != null && abs(cur.top - rect.top) <= 12) continue
@@ -306,8 +430,8 @@ class ClawdOverlayService : Service(), SensorEventListener {
         }
         lastLowTapTimeMs = now
 
-        // После 5 частых нажатий без высокого прыжка на 6-е нажатие Клодик злится!
-        if (consecutiveLowTapCount >= 5) {
+        // Если злость включена: после 5 частых нажатий без высокого прыжка на 6-е нажатие Клодик злится!
+        if (config.angerEnabled && consecutiveLowTapCount >= 5) {
             consecutiveLowTapCount = 0
             isWalking = false
             isThrown = false
@@ -322,7 +446,11 @@ class ClawdOverlayService : Service(), SensorEventListener {
         }
 
         // Обычное одиночное нажатие: быстрый невысокий прыжок на 3 пикселя (0.3-0.5 сек)
-        consecutiveLowTapCount += 1
+        if (config.angerEnabled) {
+            consecutiveLowTapCount += 1
+        } else {
+            consecutiveLowTapCount = 0
+        }
         isWalking = false
         isThrown = false
         pendingClimbPlatform = null
@@ -359,16 +487,40 @@ class ClawdOverlayService : Service(), SensorEventListener {
         val bodyW = clawdView.bodyWidth()
         val bodyH = feetOffset
         val bodyCenterX = posX + clawdView.bodyLeftOffset() + bodyW / 2f
-        val floorY = (screenH - feetOffset - 24f).coerceAtLeast(200f)
-        val minX = 8f
-        val maxX = (screenW - bodyW - 8f).coerceAtLeast(minX + 20f)
-        val minY = 60f
+
+        val kbTopY = getKeyboardSafeCeilingY()
+        val rawBottomFloorY = (screenH - feetOffset - config.bottomFloorMarginPx).coerceAtLeast(120f)
+        val floorY = if (kbTopY != null) {
+            minOf(rawBottomFloorY, (kbTopY - feetOffset - 4f).coerceAtLeast(120f))
+        } else {
+            rawBottomFloorY
+        }
+
+        val minX = 4f
+        val maxX = (screenW - bodyW - 4f).coerceAtLeast(minX + 12f)
+        val minY = 48f
+
+        // Если клавиатура открылась, а Клодик оказался ниже безопасной границы — поднимаем его над клавиатурой
+        if (kbTopY != null && posY > floorY) {
+            posY = floorY
+            currentPlatform = null
+            pendingClimbPlatform = null
+            pendingClimbTargetPosY = null
+            if (vy > 0f) vy = 0f
+            isGrounded = true
+            isThrown = false
+            clawdView.setFallingState(false)
+        }
 
         if (isGrounded && !clawdView.isJumpBusy()) {
             clawdView.setFallingState(false)
             val plat = currentPlatform
             if (plat != null) {
-                if (climbGraceTimer <= 0f) {
+                if (kbTopY != null && plat.top >= kbTopY - 4f) {
+                    // Платформа ушла под клавиатуру — сбрасываем её
+                    currentPlatform = null
+                    posY = floorY
+                } else if (climbGraceTimer <= 0f) {
                     val matchedPlat = platforms.firstOrNull {
                         abs(it.top - plat.top) <= 18 &&
                             abs(it.left - plat.left) <= 28 &&
@@ -390,6 +542,8 @@ class ClawdOverlayService : Service(), SensorEventListener {
             } else if (posY + 6f < floorY) {
                 isGrounded = false
                 hasBounced = false
+            } else if (abs(posY - floorY) <= 8f) {
+                posY = floorY
             }
         }
 
@@ -457,6 +611,7 @@ class ClawdOverlayService : Service(), SensorEventListener {
                 val nextBottom = nextPosY + bodyH
 
                 for (rect in platforms) {
+                    if (kbTopY != null && rect.top >= kbTopY - 4f) continue
                     if (rect.width() < 24 || rect.height() < 16) continue
                     val overlapsX = nextRight > rect.left && nextLeft < rect.right
                     val overlapsY = nextBottom > rect.top && nextTop < rect.bottom
@@ -493,6 +648,7 @@ class ClawdOverlayService : Service(), SensorEventListener {
 
             if (!isPhasingThroughObjects && vy >= 0f) {
                 for (rect in platforms) {
+                    if (kbTopY != null && rect.top >= kbTopY - 4f) continue
                     if (nextCenterX >= rect.left - 6f && nextCenterX <= rect.right + 6f) {
                         val topF = rect.top.toFloat()
                         if (prevFeetY <= topF + 16f && nextFeetY >= topF - 2f && topF < bestTop) {
@@ -659,11 +815,18 @@ class ClawdOverlayService : Service(), SensorEventListener {
                 vibBounceMs = it.getIntExtra("vibBounceMs", cfg.vibBounceMs),
                 vibPetMs = it.getIntExtra("vibPetMs", cfg.vibPetMs),
                 newPhysicsEnabled = it.getBooleanExtra("newPhysicsEnabled", cfg.newPhysicsEnabled),
-                noclipSpeedThreshold = it.getFloatExtra("noclipSpeedThreshold", cfg.noclipSpeedThreshold)
+                noclipSpeedThreshold = it.getFloatExtra("noclipSpeedThreshold", cfg.noclipSpeedThreshold),
+                angerEnabled = it.getBooleanExtra("angerEnabled", cfg.angerEnabled),
+                avoidKeyboardEnabled = it.getBooleanExtra("avoidKeyboardEnabled", cfg.avoidKeyboardEnabled),
+                bottomFloorMarginPx = it.getIntExtra("bottomFloorMarginPx", cfg.bottomFloorMarginPx)
             )
             ClawdConfigStore.save(this, cfg)
         }
         config = cfg
+        if (!cfg.angerEnabled) {
+            consecutiveLowTapCount = 0
+            clawdView.setAngry(false)
+        }
         gravityPx = cfg.gravity.coerceIn(600f, 3500f)
         clawdView.applyConfig(
             cfg.theme,
@@ -698,17 +861,14 @@ class ClawdOverlayService : Service(), SensorEventListener {
     override fun onCreate() {
         super.onCreate()
         startForegroundNotification()
+        powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
         accelerometer = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
         accelerometer?.let {
             sensorManager?.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
         }
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
-        val dm = resources.displayMetrics
-        screenW = dm.widthPixels
-        screenH = dm.heightPixels
-        PlatformRegistry.screenWidth = screenW
-        PlatformRegistry.screenHeight = screenH
+        updateScreenDimensions(clampPosition = false)
 
         val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -786,6 +946,8 @@ class ClawdOverlayService : Service(), SensorEventListener {
                     }
                     handler.removeCallbacks(startPettingRunnable)
                     if (!touchDownWasJumpBusy) {
+                        // Приплющиваем Клодика, пока палец на нём (если его ещё не гладят и не тащат)
+                        clawdView.setTouchSquash(true)
                         val delayMs = config.petDelayMs.coerceIn(100, 1000).toLong()
                         handler.postDelayed(startPettingRunnable, delayMs)
                     }
@@ -801,6 +963,7 @@ class ClawdOverlayService : Service(), SensorEventListener {
                     lastTouchMoveMs = now
 
                     if (isPetting) {
+                        clawdView.setTouchSquash(false)
                         val speedNorm = (0.8f + rubSpeed / 450f).coerceIn(0.8f, 3.2f)
                         clawdView.setPetting(true, speedNorm)
                         petHeartAccum += stepDist / 42f
@@ -822,6 +985,7 @@ class ClawdOverlayService : Service(), SensorEventListener {
                     val dy = event.rawY - touchStartY
                     if (abs(dx) > 18 || abs(dy) > 18) {
                         handler.removeCallbacks(startPettingRunnable)
+                        clawdView.setTouchSquash(false)
                         if (!isDragging) {
                             consecutiveLowTapCount = 0
                             sayActionPhrase(PhraseRepository.ActionType.GRAB)
@@ -845,6 +1009,7 @@ class ClawdOverlayService : Service(), SensorEventListener {
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     handler.removeCallbacks(startPettingRunnable)
+                    clawdView.setTouchSquash(false)
                     velocityTracker?.addMovement(event)
                     if (config.newPhysicsEnabled) {
                         velocityTracker?.computeCurrentVelocity(1000)

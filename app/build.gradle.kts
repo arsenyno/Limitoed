@@ -12,7 +12,7 @@ android {
         minSdk = 26
         targetSdk = 34
         versionCode = 9
-        versionName = "0.5.3"
+        versionName = "0.5.4"
     }
 
     sourceSets {

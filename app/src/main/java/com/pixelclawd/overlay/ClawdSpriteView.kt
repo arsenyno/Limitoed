@@ -16,6 +16,27 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.random.Random
 
+/**
+ * [AI / DEV ARCHITECTURE NOTE — ClawdSpriteView.kt]
+ * View-слой отрисовки персонажа (используется как в полноэкранном оверлее, так и в превью [MainActivity]).
+ *
+ * КЛЮЧЕВЫЕ СОСТОЯНИЯ И ПРИОРИТЕТ ОТРИСОВКИ В [onDraw]:
+ * 1. [isPetting] или [petAfterglowTimer] > 0f -> кадры из anims/pet/ (после окончания поглаживания
+ *    остаётся «личико приятности» на ~1.5 сек, пока таймер не истечёт или не начнётся другое действие).
+ * 2. [isTouchSquashing] -> приплюснутый кадр прыжка (индекс 9, т.е. jump_front/9.png, jump_left/9.png,
+ *    jump_right/9.png) пока палец зажат на персонаже, но его ещё не тащат и не гладят.
+ * 3. [jumpState] == LANDING -> кадры приземления (9 -> 10).
+ * 4. [jumpState] == JUMP_ANIM -> полная покадровая анимация прыжка (0..11).
+ * 5. [isFallingPose] -> спрайт полёта/падения (fly_front / fly_left / fly_right).
+ * 6. [isAngry] -> спрайт злости (angry_front / angry_left / angry_right).
+ * 7. [isWalking] -> цикл ходьбы (walk_left / walk_right).
+ * 8. Покой (idle / blink) с периодической сменой направления взгляда.
+ *
+ * ВАЖНО:
+ * - При перекраске спрайтов в [recolorBitmap] тёмные пиксели (глаза/контуры, V <= 0.28) не перекрашиваются,
+ *   а на очень тёмных темах (V < 0.36) глаза автоматически инвертируются в светлые (#F8FAFC).
+ * - Шапочка ([hatBitmap]) имеет пружинную физику инерции ([hatLagOffsetScreenPx]) при вертикальном движении.
+ */
 class ClawdSpriteView(context: Context) : View(context) {
 
     private enum class JumpVisualState {
@@ -47,10 +68,14 @@ class ClawdSpriteView(context: Context) : View(context) {
     private var facingRight = true
     private var isPreviewMode = false
 
-    // Состояние глажения (petting)
+    // Состояние глажения (petting) и остаточное «личико приятности» после поглаживания (1.5 сек)
     private var isPetting = false
+    private var petAfterglowTimer = 0f
     private var petAnimTime = 0f
     private var petSpeedMultiplier = 1.0f
+
+    // Состояние приплющивания при удержании пальца (до начала перетаскивания или поглаживания)
+    private var isTouchSquashing = false
 
     // Состояние падения / полёта (задирает ручки)
     private var isFallingPose = false
@@ -205,18 +230,41 @@ class ClawdSpriteView(context: Context) : View(context) {
 
     fun getCurrentPhrase(): String? = currentPhrase
 
+    /**
+     * Включает или выключает приплющивание при нажатии (использует 10-й кадр jump_front/left/right -> index 9).
+     */
+    fun setTouchSquash(squashing: Boolean) {
+        if (isTouchSquashing != squashing) {
+            isTouchSquashing = squashing
+            if (squashing) {
+                petAfterglowTimer = 0f
+            }
+            if (isPreviewMode) invalidate()
+        }
+    }
+
     fun setPetting(active: Boolean, speedNorm: Float = 1.0f) {
         if (active && !isPetting) {
             petAnimTime = 0f
         }
+        if (!active && isPetting) {
+            // После прекращения поглаживания оставляем довольное личико на 1.5 секунды
+            petAfterglowTimer = 1.5f
+        }
         isPetting = active
         petSpeedMultiplier = speedNorm.coerceIn(0.6f, 3.2f)
         if (active) {
+            petAfterglowTimer = 0f
+            isTouchSquashing = false
             isWalking = false
             isFallingPose = false
             isAngry = false
             angryTimer = 0f
         }
+    }
+
+    fun clearPetAfterglow() {
+        petAfterglowTimer = 0f
     }
 
     fun setAngry(angry: Boolean, durationSec: Float = 3.2f) {
@@ -225,6 +273,8 @@ class ClawdSpriteView(context: Context) : View(context) {
             angryTimer = durationSec.coerceAtLeast(1.5f)
             isWalking = false
             isPetting = false
+            petAfterglowTimer = 0f
+            isTouchSquashing = false
             isFallingPose = false
             if (currentDirection !in listOf("front", "left", "right")) {
                 currentDirection = "front"
@@ -272,6 +322,8 @@ class ClawdSpriteView(context: Context) : View(context) {
         isFallingPose = falling
         if (falling) {
             isWalking = false
+            petAfterglowTimer = 0f
+            isTouchSquashing = false
             fallDirection = when {
                 vx > 140f -> "right"
                 vx < -140f -> "left"
@@ -655,6 +707,9 @@ class ClawdSpriteView(context: Context) : View(context) {
         val wasWalking = isWalking
         isWalking = walking
         facingRight = movingRight
+        if (walking) {
+            petAfterglowTimer = 0f
+        }
         if (wasWalking && !walking) {
             val dirKey = if (movingRight) "right" else "left"
             if (idleSprites.containsKey(dirKey)) {
@@ -684,6 +739,8 @@ class ClawdSpriteView(context: Context) : View(context) {
         isHighBoostedJump = false
         isWalking = false
         isFallingPose = false
+        isTouchSquashing = false
+        petAfterglowTimer = 0f
         facingRight = movingRight
 
         currentClimbDeltaScreenPx = 0f
@@ -712,6 +769,8 @@ class ClawdSpriteView(context: Context) : View(context) {
         isHighBoostedJump = true
         isWalking = false
         isFallingPose = false
+        isTouchSquashing = false
+        petAfterglowTimer = 0f
 
         // Продолжаем плавно с текущей высоты прыжка до новой вершины (20-30 px относительно высоты старта)
         jumpStartOffsetScreenPx = jumpVerticalOffsetScreenPx
@@ -733,6 +792,8 @@ class ClawdSpriteView(context: Context) : View(context) {
         isHighBoostedJump = false
         isWalking = false
         isFallingPose = false
+        isTouchSquashing = false
+        petAfterglowTimer = 0f
         facingRight = movingRight
 
         jumpTakeoffEndSec = 0.14f
@@ -766,6 +827,7 @@ class ClawdSpriteView(context: Context) : View(context) {
         isFallingPose = false
         isLowTapJump = false
         isHighBoostedJump = false
+        isTouchSquashing = false
         val activeJumpSet = activeJumpFrames()
         if (activeJumpSet.isNotEmpty()) {
             jumpState = JumpVisualState.LANDING
@@ -810,6 +872,8 @@ class ClawdSpriteView(context: Context) : View(context) {
 
         if (isPetting) {
             petAnimTime += dt * petSpeedMultiplier
+        } else if (petAfterglowTimer > 0f) {
+            petAfterglowTimer = (petAfterglowTimer - dt).coerceAtLeast(0f)
         }
 
         if (isAngry) {
@@ -916,7 +980,7 @@ class ClawdSpriteView(context: Context) : View(context) {
             }
         }
 
-        if (!isWalking && !isPetting && !isFallingPose && jumpState == JumpVisualState.NONE && availableDirections.size > 1) {
+        if (!isWalking && !isPetting && petAfterglowTimer <= 0f && !isFallingPose && !isTouchSquashing && jumpState == JumpVisualState.NONE && availableDirections.size > 1) {
             directionTimer -= dt
             if (directionTimer <= 0f) {
                 pickRandomDirection()
@@ -936,6 +1000,21 @@ class ClawdSpriteView(context: Context) : View(context) {
             jumpFrontFrames
         } else {
             jumpFrames
+        }
+    }
+
+    /**
+     * Подбирает набор кадров прыжка для приплющивания при удержании пальца (с учётом текущего направления).
+     */
+    private fun squashJumpFrames(): List<Bitmap> {
+        return when {
+            currentDirection == "right" && jumpRightFrames.isNotEmpty() -> jumpRightFrames
+            currentDirection == "left" && jumpLeftFrames.isNotEmpty() -> jumpLeftFrames
+            currentDirection == "front" && jumpFrontFrames.isNotEmpty() -> jumpFrontFrames
+            facingRight && jumpRightFrames.isNotEmpty() -> jumpRightFrames
+            !facingRight && jumpLeftFrames.isNotEmpty() -> jumpLeftFrames
+            jumpFrontFrames.isNotEmpty() -> jumpFrontFrames
+            else -> jumpFrames
         }
     }
 
@@ -1009,9 +1088,18 @@ class ClawdSpriteView(context: Context) : View(context) {
         super.onDraw(canvas)
 
         val activeSet = activeJumpFrames()
+        val squashSet = squashJumpFrames()
         val bmp: Bitmap? = when {
             isPetting && petFrames.isNotEmpty() -> {
                 pickPetFramePingPong()
+            }
+            petAfterglowTimer > 0f && petFrames.isNotEmpty() -> {
+                // После поглаживания оставляем довольное «личико приятности» (последний кадр pet-анимации)
+                petFrames.last()
+            }
+            isTouchSquashing && squashSet.isNotEmpty() -> {
+                // Кадр 9.png (индекс 9 в 0..11) — приплюснутый Клодик при удержании пальца
+                frameByIndex(squashSet, 9)
             }
             jumpState == JumpVisualState.LANDING && activeSet.isNotEmpty() -> {
                 if (landingTimer > landingDurationSec * 0.4f) frameByIndex(activeSet, 9) else frameByIndex(activeSet, 10)

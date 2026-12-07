@@ -20,6 +20,7 @@ import android.text.InputType
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
@@ -40,6 +41,20 @@ import com.google.android.material.color.MaterialColors
 import com.google.android.material.slider.Slider
 import java.util.Locale
 
+/**
+ * [AI / DEV ARCHITECTURE NOTE — MainActivity.kt]
+ * Главный экран приложения «Пиксельный Клодик».
+ *
+ * ОСНОВНЫЕ БЛОКИ ИНТЕРФЕЙСА:
+ * 1. Интерактивное окно предпросмотра ([previewView]):
+ *    - Поддерживает нажатие (приплющивание на `ACTION_DOWN`, короткий прыжок 3px, двойной высокий прыжок 20-30px,
+ *      и переход в злость после 5 частых нажатий, если включён `config.angerEnabled`).
+ *    - Кнопка «Погладить ♥» запускает анимацию глажения, после чего Клодик ещё 1.5 сек сохраняет довольное личико.
+ * 2. Навигация в [BehaviorConfigActivity] и диалог прямого редактирования фраз ([showPhraseEditorDialog]).
+ * 3. Палитра раскрасок + кастомный RGB-конструктор.
+ * 4. Слайдеры размера пикселя, гравитации, задержки поглаживания (`petDelayMs`) и выбор шапочки ([HatRepository]).
+ * 5. Кнопки запуска/остановки оверлея и кнопка полного сброса настроек к значениям по умолчанию ([showResetAllDialog]).
+ */
 class MainActivity : AppCompatActivity() {
 
     private var config = ClawdBehaviorConfig()
@@ -98,6 +113,7 @@ class MainActivity : AppCompatActivity() {
         val secondaryContainer = monetColor(com.google.android.material.R.attr.colorSecondaryContainer, "#3E4759")
         val onSecondaryContainer = monetColor(com.google.android.material.R.attr.colorOnSecondaryContainer, "#DAE2F9")
         val outlineVariant = monetColor(com.google.android.material.R.attr.colorOutlineVariant, "#44474F")
+        val errorColor = monetColor(com.google.android.material.R.attr.colorError, "#FFB4AB")
 
         window.statusBarColor = surfaceBg
         window.navigationBarColor = surfaceBg
@@ -190,6 +206,26 @@ class MainActivity : AppCompatActivity() {
                 config.lookDirectionIntervalSec,
                 config.customColorHex
             )
+            setOnTouchListener { v, ev ->
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        if (!isJumpBusy()) {
+                            setTouchSquash(true)
+                        }
+                        true
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        setTouchSquash(false)
+                        v.performClick()
+                        true
+                    }
+                    MotionEvent.ACTION_CANCEL -> {
+                        setTouchSquash(false)
+                        true
+                    }
+                    else -> false
+                }
+            }
             setOnClickListener {
                 val now = SystemClock.uptimeMillis()
                 previewWalkMode = false
@@ -218,7 +254,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 previewLastTapMs = now
 
-                if (previewLowTapCount >= 5) {
+                if (config.angerEnabled && previewLowTapCount >= 5) {
                     previewLowTapCount = 0
                     setAngry(true, config.phraseShowDurationSec.coerceAtLeast(3.2f))
                     if (config.vibrationEnabled && config.vibBounceMs > 0) {
@@ -229,7 +265,11 @@ class MainActivity : AppCompatActivity() {
                         showPhrase(phrase, config.phraseShowDurationSec)
                     }
                 } else {
-                    previewLowTapCount += 1
+                    if (config.angerEnabled) {
+                        previewLowTapCount += 1
+                    } else {
+                        previewLowTapCount = 0
+                    }
                     startLowTapJump(true)
                     if (config.vibrationEnabled && config.vibTapMs > 0) {
                         ClawdVibrator.vibrate(this@MainActivity, config.vibTapMs)
@@ -296,7 +336,7 @@ class MainActivity : AppCompatActivity() {
                 val phrase = PhraseRepository.pickRandom(this, PhraseRepository.ActionType.PET, previewView.getCurrentPhrase())
                 previewView.showPhrase(phrase, config.phraseShowDurationSec)
             }
-            previewView.postDelayed({ previewView.setPetting(false) }, 1600L)
+            previewView.postDelayed({ previewView.setPetting(false) }, 1200L)
         }
 
         val testWalkBtn = createMiniChipButton("Ходьба") {
@@ -916,6 +956,19 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        // Кнопка полного сброса настроек внутри приложения
+        val resetAllBtn = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+            text = "Сбросить все настройки по умолчанию ↺"
+            textSize = 14f
+            cornerRadius = dp(20)
+            setTextColor(errorColor)
+            strokeColor = ColorStateList.valueOf(outlineVariant)
+            strokeWidth = dp(1)
+            setOnClickListener {
+                showResetAllDialog()
+            }
+        }
+
         val cardSpacing = dp(14)
         root.addView(headerRow)
         root.addView(subtitle)
@@ -940,12 +993,32 @@ class MainActivity : AppCompatActivity() {
         root.addView(startBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(54)).apply {
             bottomMargin = dp(10)
         })
-        root.addView(stopBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(48)))
+        root.addView(stopBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(48)).apply {
+            bottomMargin = dp(10)
+        })
+        root.addView(resetAllBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(48)))
 
         scroll.addView(root)
         setContentView(scroll)
         refreshAccessibilityStatus()
         refreshOverlayStatus()
+    }
+
+    private fun showResetAllDialog() {
+        AlertDialog.Builder(this)
+            .setTitle("Сброс настроек")
+            .setMessage("Вернуть цвет, размер, физику, тайминги, вибрацию и все пользовательские фразы к значениям по умолчанию?")
+            .setPositiveButton("Сбросить") { _, _ ->
+                config = ClawdConfigStore.resetToDefaults(this)
+                for (type in PhraseRepository.ActionType.values()) {
+                    PhraseRepository.resetToDefault(this, type)
+                }
+                syncToRunningServiceIfActive()
+                Toast.makeText(this, "Все настройки сброшены!", Toast.LENGTH_SHORT).show()
+                recreate()
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
     }
 
     private fun showPhraseEditorDialog() {
@@ -1029,6 +1102,9 @@ class MainActivity : AppCompatActivity() {
             putExtra("vibPetMs", config.vibPetMs)
             putExtra("newPhysicsEnabled", config.newPhysicsEnabled)
             putExtra("noclipSpeedThreshold", config.noclipSpeedThreshold)
+            putExtra("angerEnabled", config.angerEnabled)
+            putExtra("avoidKeyboardEnabled", config.avoidKeyboardEnabled)
+            putExtra("bottomFloorMarginPx", config.bottomFloorMarginPx)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             startForegroundService(svc)
