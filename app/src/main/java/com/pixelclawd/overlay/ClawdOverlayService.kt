@@ -799,6 +799,8 @@ class ClawdOverlayService : Service(), SensorEventListener {
                 pixelSize = it.getIntExtra("pixelSize", cfg.pixelSize),
                 gravity = it.getFloatExtra("gravity", cfg.gravity),
                 selectedHat = resolvedHat,
+                hatOffsetX = it.getIntExtra("hatOffsetX", cfg.hatOffsetX).coerceIn(-16, 16),
+                hatOffsetY = it.getIntExtra("hatOffsetY", cfg.hatOffsetY).coerceIn(-16, 16),
                 landingDurationMs = it.getIntExtra("landingDurationMs", cfg.landingDurationMs),
                 autoJumpIntervalSec = it.getFloatExtra("autoJumpIntervalSec", cfg.autoJumpIntervalSec),
                 jumpHeightMinPx = it.getIntExtra("jumpHeightMinPx", cfg.jumpHeightMinPx),
@@ -836,7 +838,9 @@ class ClawdOverlayService : Service(), SensorEventListener {
             cfg.jumpHeightMinPx,
             cfg.jumpHeightMaxPx,
             cfg.lookDirectionIntervalSec,
-            cfg.customColorHex
+            cfg.customColorHex,
+            cfg.hatOffsetX,
+            cfg.hatOffsetY
         )
         if (!cfg.phrasesEnabled) {
             clawdView.showPhrase(null)
@@ -888,7 +892,9 @@ class ClawdOverlayService : Service(), SensorEventListener {
             config.jumpHeightMinPx,
             config.jumpHeightMaxPx,
             config.lookDirectionIntervalSec,
-            config.customColorHex
+            config.customColorHex,
+            config.hatOffsetX,
+            config.hatOffsetY
         )
 
         val canvasParams = WindowManager.LayoutParams(

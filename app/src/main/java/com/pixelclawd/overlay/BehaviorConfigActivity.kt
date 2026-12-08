@@ -856,8 +856,13 @@ class BehaviorConfigActivity : AppCompatActivity() {
         })
         root.addView(poolsCard, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
+        val palette = AppThemeHelper.resolvePalette(this, config)
         scroll.addView(root)
-        setContentView(scroll)
+        if (palette.isLiquidGlass) {
+            AppThemeHelper.styleLiquidGlassSubViews(this, root, palette)
+        }
+        setContentView(AppThemeHelper.wrapContentWithBackdrop(this, scroll, palette))
+        AppThemeHelper.enableEdgeToEdge(this, root, palette)
     }
 
     private fun saveAndSync() {
@@ -869,6 +874,8 @@ class BehaviorConfigActivity : AppCompatActivity() {
                 putExtra("pixelSize", config.pixelSize)
                 putExtra("gravity", config.gravity)
                 putExtra("selectedHat", config.selectedHat)
+            putExtra("hatOffsetX", config.hatOffsetX)
+            putExtra("hatOffsetY", config.hatOffsetY)
                 putExtra("landingDurationMs", config.landingDurationMs)
                 putExtra("jumpHeightMinPx", config.jumpHeightMinPx)
                 putExtra("jumpHeightMaxPx", config.jumpHeightMaxPx)

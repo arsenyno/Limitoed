@@ -60,6 +60,8 @@ class ClawdSpriteView(context: Context) : View(context) {
     private var bodyColor = Color.parseColor("#7C89D6")
     private var eyeColor = Color.parseColor("#141519")
     private var selectedHatFile = ""
+    private var hatOffsetXPx = 0
+    private var hatOffsetYPx = 0
 
     private var animTime = 0f
     private var blinkTimer = 2.2f
@@ -479,16 +481,36 @@ class ClawdSpriteView(context: Context) : View(context) {
             loadedHatName = ""
             return
         }
+        if (selectedHatFile == "__live_preview__") {
+            return
+        }
         if (loadedHatName == selectedHatFile && hatBitmap != null) return
-        hatBitmap = loadSingleBitmap(
-            ctx,
-            listOf(
-                "items/$selectedHatFile",
-                "sprites/items/$selectedHatFile",
-                selectedHatFile
-            )
-        )
+        hatBitmap = HatRepository.loadHatBitmap(ctx, selectedHatFile)
+        val (ox, oy) = HatRepository.getHatOffset(ctx, selectedHatFile)
+        hatOffsetXPx = ox
+        hatOffsetYPx = oy
         loadedHatName = selectedHatFile
+    }
+
+    fun setPreviewHatBitmap(bmp: Bitmap?, offsetX: Int = 0, offsetY: Int = 0) {
+        hatOffsetXPx = offsetX.coerceIn(-16, 16)
+        hatOffsetYPx = offsetY.coerceIn(-16, 16)
+        if (bmp == null) {
+            selectedHatFile = ""
+            loadedHatName = ""
+            hatBitmap = null
+        } else {
+            selectedHatFile = "__live_preview__"
+            loadedHatName = "__live_preview__"
+            hatBitmap = ensureArgb8888(bmp)
+        }
+        if (isPreviewMode) {
+            invalidate()
+        }
+    }
+
+    fun getGuideFrontBitmap(): Bitmap? {
+        return idleSprites["front"] ?: rawIdleSprites["front"]
     }
 
     private fun loadSingleBitmap(ctx: Context, candidatePaths: List<String>): Bitmap? {
@@ -579,6 +601,32 @@ class ClawdSpriteView(context: Context) : View(context) {
     }
 
     private fun rebuildColoredSprites() {
+        if (currentTheme == "liquid_glass") {
+            for ((k, bmp) in rawIdleSprites) {
+                idleSprites[k] = recolorLiquidGlassBitmap(bmp)
+            }
+            for ((k, bmp) in rawBlinkSprites) {
+                blinkSprites[k] = recolorLiquidGlassBitmap(bmp)
+            }
+            walkLeftFrames = rawWalkLeftFrames.map { recolorLiquidGlassBitmap(it) }
+            walkRightFrames = rawWalkRightFrames.map { recolorLiquidGlassBitmap(it) }
+
+            jumpFrontFrames = rawJumpFrontFrames.map { recolorLiquidGlassBitmap(it) }
+            jumpLeftFrames = rawJumpLeftFrames.map { recolorLiquidGlassBitmap(it) }
+            jumpRightFrames = rawJumpRightFrames.map { recolorLiquidGlassBitmap(it) }
+            jumpFrames = rawJumpFrames.map { recolorLiquidGlassBitmap(it) }
+
+            petFrames = rawPetFrames.map { recolorLiquidGlassBitmap(it) }
+            flyFront = rawFlyFront?.let { recolorLiquidGlassBitmap(it) }
+            flyLeft = rawFlyLeft?.let { recolorLiquidGlassBitmap(it) }
+            flyRight = rawFlyRight?.let { recolorLiquidGlassBitmap(it) }
+
+            angryFront = rawAngryFront?.let { recolorLiquidGlassBitmap(it) }
+            angryLeft = rawAngryLeft?.let { recolorLiquidGlassBitmap(it) }
+            angryRight = rawAngryRight?.let { recolorLiquidGlassBitmap(it) }
+            return
+        }
+
         val isDarkBody = isColorVeryDark(bodyColor)
         idleSprites.clear()
         for ((k, bmp) in rawIdleSprites) {
@@ -654,6 +702,86 @@ class ClawdSpriteView(context: Context) : View(context) {
         return out
     }
 
+    /**
+     * Эффект «Liquid Glass»: полупрозрачное переливающееся стекло с яркими пиксельными бликами
+     * по верхнему/левому краю силуэта и мягким холодным оттенком в глубине.
+     */
+    private fun recolorLiquidGlassBitmap(src: Bitmap): Bitmap {
+        val w = src.width
+        val h = src.height
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val pixels = IntArray(w * h)
+        src.getPixels(pixels, 0, w, 0, 0, w, h)
+        val result = IntArray(w * h)
+
+        val pxHsv = FloatArray(3)
+        val wf = (w - 1).coerceAtLeast(1).toFloat()
+        val hf = (h - 1).coerceAtLeast(1).toFloat()
+
+        fun isOpaqueAt(x: Int, y: Int): Boolean {
+            if (x < 0 || x >= w || y < 0 || y >= h) return false
+            return Color.alpha(pixels[y * w + x]) >= 20
+        }
+
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val idx = y * w + x
+                val c = pixels[idx]
+                val a = Color.alpha(c)
+                if (a < 20) {
+                    result[idx] = c
+                    continue
+                }
+                Color.colorToHSV(c, pxHsv)
+                if (pxHsv[2] <= 0.28f) {
+                    // Глаза и тёмные акценты остаются чёткими и контрастными
+                    result[idx] = Color.argb(a, 15, 23, 42)
+                    continue
+                }
+
+                val topEdge = !isOpaqueAt(x, y - 1)
+                val leftEdge = !isOpaqueAt(x - 1, y)
+                val bottomEdge = !isOpaqueAt(x, y + 1)
+                val rightEdge = !isOpaqueAt(x + 1, y)
+
+                val t = ((x / wf) * 0.45f + (y / hf) * 0.55f).coerceIn(0f, 1f)
+                // Градиент жидкого стекла: от льдисто-голубого к мягкому лавандово-аквамариновому
+                var r = (195 + (142 - 195) * t).toInt()
+                var g = (245 + (212 - 245) * t).toInt()
+                var b = (255 + (252 - 255) * t).toInt()
+                var outAlpha = (145 + (175 - 145) * (1f - t * 0.4f)).toInt()
+
+                // Диагональный внутренний блик стекла
+                val diag = (x / wf) - (y / hf)
+                if (diag in -0.14f..0.08f) {
+                    r = (r + 45).coerceAtMost(255)
+                    g = (g + 15).coerceAtMost(255)
+                    b = 255
+                    outAlpha = (outAlpha + 40).coerceAtMost(220)
+                }
+
+                // Яркая стеклянная кромка сверху и слева
+                if (topEdge || leftEdge) {
+                    r = 240
+                    g = 252
+                    b = 255
+                    outAlpha = 232
+                } else if (bottomEdge || rightEdge) {
+                    // Холодная преломляющая кромка снизу/справа
+                    r = 125
+                    g = 205
+                    b = 255
+                    outAlpha = 205
+                }
+
+                val finalAlpha = ((outAlpha * (a / 255f)).toInt()).coerceIn(0, 255)
+                result[idx] = Color.argb(finalAlpha, r.coerceIn(0, 255), g.coerceIn(0, 255), b.coerceIn(0, 255))
+            }
+        }
+        out.setPixels(result, 0, w, 0, 0, w, h)
+        return out
+    }
+
     private fun nextDirectionDelay(): Float {
         return (lookDirectionIntervalSec * (0.75f + Random.nextFloat() * 0.5f)).coerceAtLeast(0.5f)
     }
@@ -679,12 +807,21 @@ class ClawdSpriteView(context: Context) : View(context) {
         jumpMinPx: Int = 7,
         jumpMaxPx: Int = 15,
         lookDirSec: Float = 3.0f,
-        customHex: String = "#7C89D6"
+        customHex: String = "#7C89D6",
+        hatOffsetX: Int = 0,
+        hatOffsetY: Int = 0
     ) {
         p = pixelSize.toFloat()
-        if (selectedHatFile != selectedHat || (selectedHat.isNotEmpty() && hatBitmap == null)) {
+        if (selectedHat != "__live_preview__" &&
+            (selectedHatFile != selectedHat || (selectedHat.isNotEmpty() && hatBitmap == null))
+        ) {
             selectedHatFile = selectedHat
             reloadSelectedHatBitmap(context)
+        }
+        if (selectedHat != "__live_preview__") {
+            val (ox, oy) = HatRepository.getHatOffset(context, selectedHat)
+            hatOffsetXPx = if (selectedHat.startsWith(HatRepository.CUSTOM_PREFIX)) ox else hatOffsetX.coerceIn(-16, 16)
+            hatOffsetYPx = if (selectedHat.startsWith(HatRepository.CUSTOM_PREFIX)) oy else hatOffsetY.coerceIn(-16, 16)
         }
         landingDurationSec = (landingMs.coerceIn(25, 400) / 1000f)
         jumpHeightMinPx = jumpMinPx.coerceIn(3, 30)
@@ -1178,9 +1315,9 @@ class ClawdSpriteView(context: Context) : View(context) {
         if (selectedHatFile.isNotEmpty() && hat != null && hat.width > 0 && hat.height > 0) {
             val hatW = hat.width * p
             val hatH = hat.height * p
-            val hatLeft = (centerX - hatW / 2f).toInt()
+            val hatLeft = (centerX - hatW / 2f + hatOffsetXPx * p).toInt()
             val overlapPx = if (selectedHatFile.equals("hatears.png", ignoreCase = true)) 3f else 1f
-            val hatBottom = (visualTop + overlapPx * p + hatLagOffsetScreenPx).toInt()
+            val hatBottom = (visualTop + overlapPx * p + hatLagOffsetScreenPx + hatOffsetYPx * p).toInt()
             val hatTop = (hatBottom - hatH).toInt()
             hatDstRect.set(hatLeft, hatTop, (hatLeft + hatW).toInt(), hatBottom)
             canvas.drawBitmap(hat, null, hatDstRect, bitmapPaint)
@@ -1297,13 +1434,99 @@ class ClawdSpriteView(context: Context) : View(context) {
 
 
 object HatRepository {
+    const val CUSTOM_PREFIX = "custom:"
+    private const val CUSTOM_DIR = "custom_hats"
+    private const val CUSTOM_PREFS = "pixel_clawd_custom_hats"
     private val IGNORED_FILES = setOf("heart.png", "love.png")
 
     data class HatItem(
         val fileName: String,
         val displayName: String,
-        val previewBitmap: Bitmap?
+        val previewBitmap: Bitmap?,
+        val isCustom: Boolean = false
     )
+
+    fun loadHatBitmap(ctx: Context, hatKey: String): Bitmap? {
+        if (hatKey.isBlank()) return null
+        val opts = BitmapFactory.Options().apply {
+            inScaled = false
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        if (hatKey.startsWith(CUSTOM_PREFIX)) {
+            val rawName = hatKey.removePrefix(CUSTOM_PREFIX)
+            val file = java.io.File(java.io.File(ctx.filesDir, CUSTOM_DIR), rawName)
+            if (!file.exists()) return null
+            return try {
+                java.io.FileInputStream(file).use { stream ->
+                    BitmapFactory.decodeStream(stream, null, opts)?.let {
+                        if (it.config == Bitmap.Config.ARGB_8888) it else it.copy(Bitmap.Config.ARGB_8888, false)
+                    }
+                }
+            } catch (_: Throwable) {
+                null
+            }
+        }
+        val candidates = listOf("items/$hatKey", "sprites/items/$hatKey", hatKey)
+        for (path in candidates) {
+            try {
+                ctx.assets.open(path).use { stream ->
+                    val decoded = BitmapFactory.decodeStream(stream, null, opts)
+                    if (decoded != null && decoded.width > 0 && decoded.height > 0) {
+                        return if (decoded.config == Bitmap.Config.ARGB_8888) decoded else decoded.copy(Bitmap.Config.ARGB_8888, false)
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        return null
+    }
+
+    fun saveCustomHat(
+        ctx: Context,
+        displayName: String,
+        bitmap16x16: Bitmap,
+        offsetX: Int = 0,
+        offsetY: Int = 0
+    ): String {
+        val dir = java.io.File(ctx.filesDir, CUSTOM_DIR)
+        if (!dir.exists()) dir.mkdirs()
+        val rawFileName = "hat_${System.currentTimeMillis()}.png"
+        val outFile = java.io.File(dir, rawFileName)
+        java.io.FileOutputStream(outFile).use { fos ->
+            bitmap16x16.compress(Bitmap.CompressFormat.PNG, 100, fos)
+        }
+        val cleanName = displayName.trim().ifEmpty { "Моя шапка" }
+        ctx.getSharedPreferences(CUSTOM_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString("name_$rawFileName", cleanName)
+            .putInt("offx_$rawFileName", offsetX.coerceIn(-16, 16))
+            .putInt("offy_$rawFileName", offsetY.coerceIn(-16, 16))
+            .apply()
+        return "$CUSTOM_PREFIX$rawFileName"
+    }
+
+    fun getHatOffset(ctx: Context, hatKey: String): Pair<Int, Int> {
+        if (!hatKey.startsWith(CUSTOM_PREFIX)) return 0 to 0
+        val rawFileName = hatKey.removePrefix(CUSTOM_PREFIX)
+        val sp = ctx.getSharedPreferences(CUSTOM_PREFS, Context.MODE_PRIVATE)
+        val ox = sp.getInt("offx_$rawFileName", 0).coerceIn(-16, 16)
+        val oy = sp.getInt("offy_$rawFileName", 0).coerceIn(-16, 16)
+        return ox to oy
+    }
+
+    fun deleteCustomHat(ctx: Context, hatKey: String): Boolean {
+        if (!hatKey.startsWith(CUSTOM_PREFIX)) return false
+        val rawFileName = hatKey.removePrefix(CUSTOM_PREFIX)
+        val file = java.io.File(java.io.File(ctx.filesDir, CUSTOM_DIR), rawFileName)
+        val deleted = if (file.exists()) file.delete() else true
+        ctx.getSharedPreferences(CUSTOM_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .remove("name_$rawFileName")
+            .remove("offx_$rawFileName")
+            .remove("offy_$rawFileName")
+            .apply()
+        return deleted
+    }
 
     fun listAvailableHats(ctx: Context): List<HatItem> {
         val candidateFolders = listOf("items", "sprites/items")
@@ -1329,7 +1552,7 @@ object HatRepository {
         }
 
         val opts = BitmapFactory.Options().apply { inScaled = false }
-        return foundNames.sorted().map { fileName ->
+        val builtIn = foundNames.sorted().map { fileName ->
             val bmp = try {
                 ctx.assets.open("$activeFolder/$fileName").use { stream ->
                     BitmapFactory.decodeStream(stream, null, opts)
@@ -1340,9 +1563,37 @@ object HatRepository {
             HatItem(
                 fileName = fileName,
                 displayName = formatHatName(fileName),
-                previewBitmap = bmp
+                previewBitmap = bmp,
+                isCustom = false
             )
         }
+
+        val customDir = java.io.File(ctx.filesDir, CUSTOM_DIR)
+        val customPrefs = ctx.getSharedPreferences(CUSTOM_PREFS, Context.MODE_PRIVATE)
+        val customFiles = customDir.listFiles { f ->
+            f.isFile && f.name.lowercase().endsWith(".png")
+        }?.sortedByDescending { it.lastModified() }.orEmpty()
+
+        val customHats = customFiles.map { file ->
+            val bmp = try {
+                java.io.FileInputStream(file).use { stream ->
+                    BitmapFactory.decodeStream(stream, null, opts)
+                }
+            } catch (_: Throwable) {
+                null
+            }
+            val label = customPrefs.getString("name_${file.name}", null)
+                ?.takeIf { it.isNotBlank() }
+                ?: "Моя шапка"
+            HatItem(
+                fileName = "$CUSTOM_PREFIX${file.name}",
+                displayName = label,
+                previewBitmap = bmp,
+                isCustom = true
+            )
+        }
+
+        return builtIn + customHats
     }
 
     private fun formatHatName(fileName: String): String {

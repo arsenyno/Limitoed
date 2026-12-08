@@ -17,12 +17,16 @@ import android.graphics.Color
  *    и возвращает дефолтный инстанс [ClawdBehaviorConfig].
  */
 data class ClawdBehaviorConfig(
+    val appUiTheme: String = "monet", // "monet" | "liquid_glass"
     val theme: String = "periwinkle",
     val customColorHex: String = "#7C89D6",
     val pixelSize: Int = 12,
     val gravity: Float = 1500f,
     // Имя файла выбранной шапочки из sprites/items/ (пустая строка = без шапочки)
     val selectedHat: String = "",
+    // Смещение шапочки относительно Клодика (в пикселях спрайта)
+    val hatOffsetX: Int = 0,
+    val hatOffsetY: Int = 0,
     // Длительность кадра приземления после отскока, в миллисекундах (по умолчанию 75 мс)
     val landingDurationMs: Int = 75,
     // Интервал между самостоятельными прыжками, в секундах (по умолчанию 6.0 сек)
@@ -77,6 +81,7 @@ data class ClawdBehaviorConfig(
             "grape" -> Color.parseColor("#A78BFA")
             "crimson" -> Color.parseColor("#EF4444")
             "onyx" -> Color.parseColor("#475569")
+            "liquid_glass" -> Color.parseColor("#8FE8FF")
             else -> Color.parseColor("#D97757")
         }
     }
@@ -100,11 +105,14 @@ object ClawdConfigStore {
         }
 
         return ClawdBehaviorConfig(
+            appUiTheme = sp.getString("appUiTheme", "monet") ?: "monet",
             theme = sp.getString("theme", "periwinkle") ?: "periwinkle",
             customColorHex = sp.getString("customColorHex", "#7C89D6") ?: "#7C89D6",
             pixelSize = sp.getInt("pixelSize", 12).coerceIn(6, 22),
             gravity = sp.getFloat("gravity", 1500f).coerceIn(600f, 3500f),
             selectedHat = savedHat,
+            hatOffsetX = sp.getInt("hatOffsetX", 0).coerceIn(-16, 16),
+            hatOffsetY = sp.getInt("hatOffsetY", 0).coerceIn(-16, 16),
             landingDurationMs = sp.getInt("landingDurationMs", 75).coerceIn(30, 350),
             autoJumpIntervalSec = sp.getFloat("autoJumpIntervalSec", 6.0f).coerceIn(1.5f, 30.0f),
             jumpHeightMinPx = minH,
@@ -133,11 +141,14 @@ object ClawdConfigStore {
         val maxH = cfg.jumpHeightMaxPx.coerceIn(minH, 35)
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
+            .putString("appUiTheme", cfg.appUiTheme)
             .putString("theme", cfg.theme)
             .putString("customColorHex", cfg.customColorHex)
             .putInt("pixelSize", cfg.pixelSize)
             .putFloat("gravity", cfg.gravity)
             .putString("selectedHat", cfg.selectedHat)
+            .putInt("hatOffsetX", cfg.hatOffsetX.coerceIn(-16, 16))
+            .putInt("hatOffsetY", cfg.hatOffsetY.coerceIn(-16, 16))
             .putBoolean("santaHat", cfg.selectedHat.isNotEmpty())
             .putInt("landingDurationMs", cfg.landingDurationMs)
             .putFloat("autoJumpIntervalSec", cfg.autoJumpIntervalSec)

@@ -33,6 +33,7 @@ import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
@@ -69,6 +70,25 @@ class MainActivity : AppCompatActivity() {
     private var previewWalkMode = false
     private var previewLowTapCount = 0
     private var previewLastTapMs = 0L
+    private var activeTabIndex = 0
+    private var onHatCollectionUpdated: ((String?) -> Unit)? = null
+
+    private val hatEditorLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == RESULT_OK) {
+            val createdKey = result.data?.getStringExtra(HatEditorActivity.EXTRA_CREATED_HAT_KEY)
+            onHatCollectionUpdated?.invoke(createdKey)
+        }
+    }
+
+    private val phraseEditorLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == RESULT_OK) {
+            syncToRunningServiceIfActive()
+        }
+    }
 
     private val previewTick = object : Runnable {
         override fun run() {
@@ -99,6 +119,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         DynamicColors.applyToActivityIfAvailable(this)
         super.onCreate(savedInstanceState)
+        activeTabIndex = savedInstanceState?.getInt("active_tab", 0) ?: 0
 
         config = ClawdConfigStore.load(this)
         PhraseRepository.ensureLoaded(this)
@@ -125,7 +146,7 @@ class MainActivity : AppCompatActivity() {
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(24), dp(20), dp(32))
+            setPadding(dp(20), dp(24), dp(20), dp(104))
         }
 
         // Заголовок + бейдж статуса оверлея
@@ -382,7 +403,7 @@ class MainActivity : AppCompatActivity() {
             backgroundTintList = ColorStateList.valueOf(secondaryContainer)
             strokeWidth = 0
             setOnClickListener {
-                showPhraseEditorDialog()
+                phraseEditorLauncher.launch(Intent(this@MainActivity, PhraseEditorActivity::class.java))
             }
         }
 
@@ -461,11 +482,15 @@ class MainActivity : AppCompatActivity() {
         rgbHeaderRow.addView(customTitle, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
         fun refreshThemeSelectionUI() {
+            val palette = AppThemeHelper.resolvePalette(this, config)
             for ((key, card) in themeCards) {
                 val isSelected = (key == config.theme)
                 card.strokeWidth = if (isSelected) dp(2) else dp(1)
                 card.strokeColor = if (isSelected) primaryColor else outlineVariant
                 card.setCardBackgroundColor(if (isSelected) secondaryContainer else surfaceContainerHigh)
+                if (palette.isLiquidGlass) {
+                    AppThemeHelper.styleLiquidGlassSubViews(this, card, palette)
+                }
             }
         }
 
@@ -551,7 +576,9 @@ class MainActivity : AppCompatActivity() {
                     config.jumpHeightMinPx,
                     config.jumpHeightMaxPx,
                     config.lookDirectionIntervalSec,
-                    config.customColorHex
+                    config.customColorHex,
+                    config.hatOffsetX,
+                    config.hatOffsetY
                 )
                 syncToRunningServiceIfActive()
             }
@@ -577,7 +604,9 @@ class MainActivity : AppCompatActivity() {
                 config.jumpHeightMinPx,
                 config.jumpHeightMaxPx,
                 config.lookDirectionIntervalSec,
-                config.customColorHex
+                config.customColorHex,
+                config.hatOffsetX,
+                config.hatOffsetY
             )
             syncToRunningServiceIfActive()
         }
@@ -676,7 +705,9 @@ class MainActivity : AppCompatActivity() {
                     config.jumpHeightMinPx,
                     config.jumpHeightMaxPx,
                     config.lookDirectionIntervalSec,
-                    config.customColorHex
+                    config.customColorHex,
+                    config.hatOffsetX,
+                    config.hatOffsetY
                 )
                 syncToRunningServiceIfActive()
             }
@@ -745,15 +776,27 @@ class MainActivity : AppCompatActivity() {
             setTextColor(onSurface)
         }
 
-        val availableHats = HatRepository.listAvailableHats(this)
         val hatHint = TextView(this).apply {
-            text = if (availableHats.isEmpty()) "нет файлов" else "${availableHats.size} шт."
             textSize = 12f
             setTextColor(onSurfaceVariant)
+            setPadding(0, 0, dp(8), 0)
+        }
+
+        val drawHatBtn = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+            text = "＋ Нарисовать"
+            textSize = 11f
+            cornerRadius = dp(12)
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            minHeight = 0
+            minimumHeight = dp(32)
+            setOnClickListener {
+                hatEditorLauncher.launch(Intent(this@MainActivity, HatEditorActivity::class.java))
+            }
         }
 
         hatHeaderRow.addView(hatText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         hatHeaderRow.addView(hatHint)
+        hatHeaderRow.addView(drawHatBtn)
 
         val hatScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
@@ -767,11 +810,15 @@ class MainActivity : AppCompatActivity() {
         val hatCards = LinkedHashMap<String, MaterialCardView>()
 
         fun refreshHatSelectionUI() {
+            val palette = AppThemeHelper.resolvePalette(this, config)
             for ((fileKey, card) in hatCards) {
                 val isSelected = fileKey.equals(config.selectedHat, ignoreCase = true)
                 card.strokeWidth = if (isSelected) dp(2) else dp(1)
                 card.strokeColor = if (isSelected) primaryColor else outlineVariant
                 card.setCardBackgroundColor(if (isSelected) secondaryContainer else surfaceContainerHigh)
+                if (palette.isLiquidGlass) {
+                    AppThemeHelper.styleLiquidGlassSubViews(this, card, palette)
+                }
             }
         }
 
@@ -787,18 +834,45 @@ class MainActivity : AppCompatActivity() {
                 config.jumpHeightMinPx,
                 config.jumpHeightMaxPx,
                 config.lookDirectionIntervalSec,
-                config.customColorHex
+                config.customColorHex,
+                config.hatOffsetX,
+                config.hatOffsetY
             )
             syncToRunningServiceIfActive()
         }
 
-        fun createHatChip(fileKey: String, label: String, iconBmp: android.graphics.Bitmap?): MaterialCardView {
+        lateinit var rebuildHatList: () -> Unit
+
+        fun createHatChip(
+            fileKey: String,
+            label: String,
+            iconBmp: android.graphics.Bitmap?,
+            isCustom: Boolean = false
+        ): MaterialCardView {
             val card = MaterialCardView(this).apply {
                 radius = dp(14).toFloat()
                 cardElevation = 0f
                 isClickable = true
                 isFocusable = true
                 setOnClickListener { selectHat(fileKey) }
+                if (isCustom) {
+                    setOnLongClickListener {
+                        AlertDialog.Builder(this@MainActivity)
+                            .setTitle("Удалить шапочку?")
+                            .setMessage("Убрать «$label» из коллекции?")
+                            .setPositiveButton("Удалить") { _, _ ->
+                                HatRepository.deleteCustomHat(this@MainActivity, fileKey)
+                                if (config.selectedHat.equals(fileKey, ignoreCase = true)) {
+                                    selectHat("")
+                                }
+                                rebuildHatList()
+                                Toast.makeText(this@MainActivity, "Шапочка удалена", Toast.LENGTH_SHORT).show()
+                            }
+                            .setNegativeButton("Отмена", null)
+                            .show()
+                        true
+                    }
+                }
             }
             val inner = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -840,23 +914,38 @@ class MainActivity : AppCompatActivity() {
             return card
         }
 
-        hatListRow.addView(
-            createHatChip("", "Без шапки", null),
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                if (availableHats.isNotEmpty()) marginEnd = dp(8)
-            }
-        )
+        rebuildHatList = {
+            hatCards.clear()
+            hatListRow.removeAllViews()
+            val availableHats = HatRepository.listAvailableHats(this)
+            hatHint.text = if (availableHats.isEmpty()) "нет файлов" else "${availableHats.size} шт."
 
-        availableHats.forEachIndexed { index, item ->
             hatListRow.addView(
-                createHatChip(item.fileName, item.displayName, item.previewBitmap),
+                createHatChip("", "Без шапки", null),
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                    if (index < availableHats.size - 1) marginEnd = dp(8)
+                    if (availableHats.isNotEmpty()) marginEnd = dp(8)
                 }
             )
+
+            availableHats.forEachIndexed { index, item ->
+                hatListRow.addView(
+                    createHatChip(item.fileName, item.displayName, item.previewBitmap, item.isCustom),
+                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                        if (index < availableHats.size - 1) marginEnd = dp(8)
+                    }
+                )
+            }
+            refreshHatSelectionUI()
         }
 
-        refreshHatSelectionUI()
+        onHatCollectionUpdated = { createdKey ->
+            rebuildHatList()
+            if (!createdKey.isNullOrBlank()) {
+                selectHat(createdKey)
+            }
+        }
+
+        rebuildHatList()
         hatScroll.addView(hatListRow)
 
         paramsSection.addView(sizeLabel)
@@ -969,39 +1058,254 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        // Карточка выбора темы интерфейса приложения (Monet / HyperOS 4 Liquid Glass)
+        val appThemeCard = MaterialCardView(this).apply {
+            radius = dp(22).toFloat()
+            cardElevation = 0f
+            strokeWidth = dp(1)
+            strokeColor = outlineVariant
+            setCardBackgroundColor(surfaceContainer)
+        }
+        val appThemeBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(14))
+        }
+        val appThemeTitle = TextView(this).apply {
+            text = "Тема приложения"
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(onSurface)
+            setPadding(0, 0, 0, dp(8))
+        }
+        val appThemeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        fun makeAppThemeBtn(key: String, title: String, subtitleTxt: String): MaterialCardView {
+            val active = (config.appUiTheme == key)
+            return MaterialCardView(this).apply {
+                radius = dp(16).toFloat()
+                cardElevation = 0f
+                strokeWidth = if (active) dp(2) else dp(1)
+                strokeColor = if (active) primaryColor else outlineVariant
+                setCardBackgroundColor(if (active) secondaryContainer else surfaceContainerHigh)
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    if (config.appUiTheme != key) {
+                        config = config.copy(appUiTheme = key)
+                        ClawdConfigStore.save(this@MainActivity, config)
+                        recreate()
+                    }
+                }
+                val box = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                }
+                val t1 = TextView(this@MainActivity).apply {
+                    text = title
+                    textSize = 13f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(onSurface)
+                }
+                val t2 = TextView(this@MainActivity).apply {
+                    text = subtitleTxt
+                    textSize = 11f
+                    setTextColor(onSurfaceVariant)
+                }
+                box.addView(t1)
+                box.addView(t2)
+                addView(box)
+            }
+        }
+        appThemeRow.addView(
+            makeAppThemeBtn("monet", "Monet", "Material You"),
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) }
+        )
+        appThemeRow.addView(
+            makeAppThemeBtn("liquid_glass", "Liquid Glass", "Стиль HyperOS 4"),
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        appThemeBox.addView(appThemeTitle)
+        appThemeBox.addView(appThemeRow)
+        appThemeCard.addView(appThemeBox)
+
         val cardSpacing = dp(14)
-        root.addView(headerRow)
-        root.addView(subtitle)
-        root.addView(previewCard, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+
+        // Отдельная кнопка рисовалки шапочек на Главной
+        val drawHatMainBtn = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+            text = "Рисовалка шапочек 16×16 🎨"
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            cornerRadius = dp(20)
+            setTextColor(onSecondaryContainer)
+            backgroundTintList = ColorStateList.valueOf(secondaryContainer)
+            strokeWidth = 0
+            setOnClickListener {
+                hatEditorLauncher.launch(Intent(this@MainActivity, HatEditorActivity::class.java))
+            }
+        }
+
+        // Инфо-карточка для будущих настроек приложения
+        val futureAppCard = MaterialCardView(this).apply {
+            radius = dp(22).toFloat()
+            cardElevation = 0f
+            strokeWidth = dp(1)
+            strokeColor = outlineVariant
+            setCardBackgroundColor(surfaceContainer)
+        }
+        val futureAppBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+        val futureAppTitle = TextView(this).apply {
+            text = "О приложении"
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(onSurface)
+        }
+        val futureAppDesc = TextView(this).apply {
+            text = "Пиксельный Клодик • версия 0.6\nЗдесь будут появляться дополнительные настройки интерфейса, эффектов и поведения приложения."
+            textSize = 12.5f
+            setTextColor(onSurfaceVariant)
+            setPadding(0, dp(6), 0, 0)
+        }
+        futureAppBox.addView(futureAppTitle)
+        futureAppBox.addView(futureAppDesc)
+        futureAppCard.addView(futureAppBox)
+
+        // 3 вкладки для плавающего нижнего меню
+        val homeTab = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        homeTab.addView(previewCard, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = dp(12)
         })
-        root.addView(behaviorMenuBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(50)).apply {
+        homeTab.addView(startBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52)).apply {
             bottomMargin = dp(8)
         })
-        root.addView(editPhrasesBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(50)).apply {
-            bottomMargin = cardSpacing
-        })
-        root.addView(themeCardContainer, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = cardSpacing
-        })
-        root.addView(paramsCard, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = cardSpacing
-        })
-        root.addView(accCard, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = dp(18)
-        })
-        root.addView(startBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(54)).apply {
+        homeTab.addView(stopBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(46)).apply {
             bottomMargin = dp(10)
         })
-        root.addView(stopBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(48)).apply {
-            bottomMargin = dp(10)
+        homeTab.addView(drawHatMainBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(50)).apply {
+            bottomMargin = cardSpacing
         })
-        root.addView(resetAllBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(48)))
+        homeTab.addView(themeCardContainer, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = cardSpacing
+        })
+        homeTab.addView(paramsCard, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
+        val clawdSettingsTab = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        clawdSettingsTab.addView(behaviorMenuBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52)).apply {
+            bottomMargin = dp(10)
+        })
+        clawdSettingsTab.addView(editPhrasesBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52)).apply {
+            bottomMargin = cardSpacing
+        })
+        clawdSettingsTab.addView(accCard, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+        val appSettingsTab = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        appSettingsTab.addView(appThemeCard, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = cardSpacing
+        })
+        appSettingsTab.addView(futureAppCard, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = cardSpacing
+        })
+        appSettingsTab.addView(resetAllBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(48)))
+
+        root.addView(headerRow)
+        root.addView(subtitle)
+        root.addView(homeTab, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        root.addView(clawdSettingsTab, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        root.addView(appSettingsTab, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+        val palette = AppThemeHelper.resolvePalette(this, config)
         scroll.addView(root)
-        setContentView(scroll)
+        if (palette.isLiquidGlass) {
+            AppThemeHelper.styleLiquidGlassSubViews(this, root, palette)
+        }
+        val mainContainer = FrameLayout(this)
+        val backdropRoot = AppThemeHelper.wrapContentWithBackdrop(this, scroll, palette)
+        mainContainer.addView(
+            backdropRoot,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+        )
+
+        // Плавающая нижняя менюшка-капсула (как в Telegram)
+        val floatingNavCard = MaterialCardView(this)
+        AppThemeHelper.styleCard(this, floatingNavCard, palette, elevated = true, radiusDp = 28)
+        if (!palette.isLiquidGlass) {
+            floatingNavCard.cardElevation = dp(8).toFloat()
+        }
+
+        val navRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+        }
+
+        val tabContainers = listOf(homeTab, clawdSettingsTab, appSettingsTab)
+        val navTitles = listOf("Главная", "Клодик", "Приложение")
+        val navCards = ArrayList<MaterialCardView>(3)
+        val navIcons = ArrayList<AppThemeHelper.NavIconView>(3)
+
+        fun selectTab(index: Int) {
+            activeTabIndex = index.coerceIn(0, 2)
+            tabContainers.forEachIndexed { idx, container ->
+                container.visibility = if (idx == activeTabIndex) View.VISIBLE else View.GONE
+            }
+            navCards.forEachIndexed { idx, card ->
+                val active = (idx == activeTabIndex)
+                if (palette.isLiquidGlass) {
+                    card.setCardBackgroundColor(
+                        if (active) Color.argb(46, 59, 130, 246) else Color.TRANSPARENT
+                    )
+                    card.strokeWidth = 0
+                } else {
+                    card.setCardBackgroundColor(if (active) secondaryContainer else Color.TRANSPARENT)
+                    card.strokeWidth = 0
+                }
+                navIcons[idx].iconColor = if (active) palette.primary else palette.onSurfaceVariant
+            }
+            scroll.scrollTo(0, 0)
+        }
+
+        navTitles.forEachIndexed { idx, titleText ->
+            val tabPill = MaterialCardView(this).apply {
+                radius = dp(22).toFloat()
+                cardElevation = 0f
+                isClickable = true
+                isFocusable = true
+                contentDescription = titleText
+                setOnClickListener { selectTab(idx) }
+            }
+            val iconView = AppThemeHelper.NavIconView(this, idx)
+            val iconHolder = FrameLayout(this).apply {
+                addView(iconView, FrameLayout.LayoutParams(dp(26), dp(26), Gravity.CENTER))
+            }
+            tabPill.addView(iconHolder, FrameLayout.LayoutParams(dp(72), dp(44)))
+            navCards.add(tabPill)
+            navIcons.add(iconView)
+            navRow.addView(tabPill, LinearLayout.LayoutParams(dp(72), dp(44)).apply {
+                if (idx < 2) marginEnd = dp(4)
+            })
+        }
+        floatingNavCard.addView(navRow)
+
+        mainContainer.addView(
+            floatingNavCard,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+                bottomMargin = dp(18)
+            }
+        )
+
+        selectTab(activeTabIndex)
+        setContentView(mainContainer)
+        AppThemeHelper.enableEdgeToEdge(this, root, palette, floatingNavCard, baseFloatingMarginDp = 16)
         refreshAccessibilityStatus()
         refreshOverlayStatus()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt("active_tab", activeTabIndex)
     }
 
     private fun showResetAllDialog() {
@@ -1085,6 +1389,8 @@ class MainActivity : AppCompatActivity() {
             putExtra("pixelSize", config.pixelSize)
             putExtra("gravity", config.gravity)
             putExtra("selectedHat", config.selectedHat)
+            putExtra("hatOffsetX", config.hatOffsetX)
+            putExtra("hatOffsetY", config.hatOffsetY)
             putExtra("landingDurationMs", config.landingDurationMs)
             putExtra("jumpHeightMinPx", config.jumpHeightMinPx)
             putExtra("jumpHeightMaxPx", config.jumpHeightMaxPx)

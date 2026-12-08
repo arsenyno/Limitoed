@@ -30,6 +30,14 @@
             android:name=".BehaviorConfigActivity"
             android:exported="false" />
 
+        <activity
+            android:name=".HatEditorActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".PhraseEditorActivity"
+            android:exported="false" />
+
         <service
             android:name=".ClawdOverlayService"
             android:enabled="true"

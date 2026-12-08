@@ -53,6 +53,8 @@ class ClawdTileService : TileService() {
                 putExtra("pixelSize", cfg.pixelSize)
                 putExtra("gravity", cfg.gravity)
                 putExtra("selectedHat", cfg.selectedHat)
+                putExtra("hatOffsetX", cfg.hatOffsetX)
+                putExtra("hatOffsetY", cfg.hatOffsetY)
                 putExtra("landingDurationMs", cfg.landingDurationMs)
                 putExtra("autoJumpIntervalSec", cfg.autoJumpIntervalSec)
                 putExtra("jumpHeightMinPx", cfg.jumpHeightMinPx)
